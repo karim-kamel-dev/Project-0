@@ -1,0 +1,144 @@
+{
+  "entities": {
+    "AnimationProject": {
+      "title": "AnimationProject",
+      "description": "A cloud-synced 2D animation and video rotoscoping studio project.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the project creator."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "List of authenticated UIDs with collaborator access (must include ownerId, max 20)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Project display title (1-80 characters)."
+        },
+        "resolutionPreset": {
+          "type": "string",
+          "enum": ["HD_720", "FHD_1080", "UHD_4K", "DCI_8K"],
+          "description": "Target export resolution preset."
+        },
+        "fps": {
+          "type": "integer",
+          "description": "Timeline frame rate (12-120 fps)."
+        },
+        "frameCount": {
+          "type": "integer",
+          "description": "Total frames in timeline (1-600)."
+        },
+        "activeLayerCount": {
+          "type": "integer",
+          "description": "Number of layers in the project hierarchy."
+        },
+        "lutPreset": {
+          "type": "string",
+          "enum": ["NEUTRAL", "KODAK_2383", "FUJI_ETERNA", "TECHNICOLOR", "NOIR_MONO"],
+          "description": "Active 3D LUT color grading preset."
+        },
+        "grading": {
+          "type": "object",
+          "description": "Color grading parameter map (exposure, contrast, saturation, temperature, tint, highlights, shadows, vignette, sharpening)."
+        },
+        "fxNames": {
+          "type": "array",
+          "description": "Enabled real-time stackable FX names."
+        },
+        "layerSummaries": {
+          "type": "array",
+          "description": "Serialized layer metadata list (max 24 layers)."
+        },
+        "strokeSnapshot": {
+          "type": "array",
+          "description": "Synced keyframe stroke snapshots (max 250 strokes)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp on update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "ownerId",
+        "memberUids",
+        "title",
+        "resolutionPreset",
+        "fps",
+        "frameCount",
+        "activeLayerCount",
+        "lutPreset",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FrameComment": {
+      "title": "FrameComment",
+      "description": "A collaborative review note pinned to a specific animation frame.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "description": "Parent project document ID."
+        },
+        "authorId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the comment author."
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the comment author."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized collaborator UIDs matching the parent project."
+        },
+        "frameNumber": {
+          "type": "integer",
+          "description": "1-based frame index where the note is pinned."
+        },
+        "body": {
+          "type": "string",
+          "description": "Review note text (1-280 characters)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp on update via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "projectId",
+        "authorId",
+        "authorName",
+        "memberUids",
+        "frameNumber",
+        "body",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/AnimationProject" },
+      "description": "Cloud-synced animation & video rotoscoping projects accessible to owner and invited collaborators."
+    },
+    "/projects/{projectId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/FrameComment" },
+      "description": "Frame-pinned collaborator review comments for an animation project."
+    }
+  }
+}
