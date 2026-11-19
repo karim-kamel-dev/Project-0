@@ -35,8 +35,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // STEP 1: Configure App Check with launch intent before any UI, ViewModels, or Firebase calls
-        configureAppCheck(this, intent)
-
+                try {
+            configureAppCheck(this, intent)
+        } catch (_: Exception) {
+        }
         // STEP 2: Enable Edge-to-Edge and render Compose workspace
         enableEdgeToEdge()
         setContent {
