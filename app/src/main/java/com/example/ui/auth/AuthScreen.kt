@@ -345,7 +345,12 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
-    if (Firebase.auth.currentUser != null) {
+    val auth = try {
+        Firebase.auth
+    } catch (_: Exception) {
+        null
+    }
+    if (auth?.currentUser != null) {
         onAuthSuccess()
         return
     }
@@ -355,11 +360,16 @@ fun attemptAutoSignIn(
         onUnauthenticated()
         return
     }
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(clientId)
-        .setAutoSelectEnabled(true)
-        .build()
+    val googleIdOption = try {
+        GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(true)
+            .setServerClientId(clientId)
+            .setAutoSelectEnabled(true)
+            .build()
+    } catch (_: Exception) {
+        onUnauthenticated()
+        return
+    }
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(googleIdOption)
         .build()
@@ -368,7 +378,8 @@ fun attemptAutoSignIn(
             val cred = credentialManager.getCredential(context, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val firebaseAuth = auth ?: throw IllegalStateException("Firebase Auth unavailable")
+                firebaseAuth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
@@ -387,8 +398,17 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
-    val clientId = ""
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val clientId = try {
+        context.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        ""
+    }
+    val signInOption = try {
+        GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    } catch (e: Exception) {
+        onAuthError(e.localizedMessage ?: "Google Sign-In is not configured yet.")
+        return
+    }
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
         .build()
@@ -399,7 +419,12 @@ fun onGoogleSignInClicked(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val firebaseAuth = try {
+                    Firebase.auth
+                } catch (_: Exception) {
+                    null
+                } ?: throw IllegalStateException("Firebase Auth unavailable")
+                firebaseAuth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
                 onAuthError("Unexpected credential type received.")
