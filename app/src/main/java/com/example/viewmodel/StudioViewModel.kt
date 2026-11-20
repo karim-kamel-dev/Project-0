@@ -23,7 +23,6 @@ import com.example.model.FrameComment
 import com.example.model.FxEffectItem
 import com.example.model.FxType
 import com.example.model.InspectorTab
-import com.example.model.LayerKeyframeTracks
 import com.example.model.LayerType
 import com.example.model.LutPreset
 import com.example.model.OnionSkinSettings
@@ -117,7 +116,7 @@ private fun defaultStudioLayers(): List<StudioLayer> = listOf(
 )
 
 class StudioViewModel(
-    private val repository: StudioRepository,
+    private val repository: StudioRepository?,
     private val aiService: AiStudioService,
     val currentUserId: String,
     val isGuestMode: Boolean = false
@@ -138,7 +137,7 @@ class StudioViewModel(
     val exportState: StateFlow<ExportState> = _exportState.asStateFlow()
 
     val cloudProjects: StateFlow<CloudUiState<List<ProjectDocument>>> =
-        if (isGuestMode) {
+        if (isGuestMode || repository == null) {
             MutableStateFlow<CloudUiState<List<ProjectDocument>>>(CloudUiState.Success(emptyList())).asStateFlow()
         } else {
             repository.observeProjects(currentUserId)
@@ -161,7 +160,7 @@ class StudioViewModel(
 
     @Suppress("OPT_IN_USAGE")
     val frameComments: StateFlow<CloudUiState<List<FrameComment>>> =
-        if (isGuestMode) {
+        if (isGuestMode || repository == null) {
             MutableStateFlow<CloudUiState<List<FrameComment>>>(CloudUiState.Success(emptyList())).asStateFlow()
         } else {
             _workspace.map { it.projectId }
@@ -437,7 +436,6 @@ class StudioViewModel(
         }
     }
 
-    // Layer Operations
     fun selectLayer(layerId: String) {
         _workspace.update { it.copy(selectedLayerId = layerId) }
     }
@@ -524,7 +522,6 @@ class StudioViewModel(
         }
     }
 
-    // Timeline & Playback
     fun seekFrame(index: Int) {
         _workspace.update { state ->
             state.copy(currentFrame = index.coerceIn(0, (state.frameCount - 1).coerceAtLeast(0)))
@@ -629,7 +626,6 @@ class StudioViewModel(
         _workspace.update { it.copy(onionSkin = transform(it.onionSkin)) }
     }
 
-    // Color Grading & FX
     fun updateGrading(transform: (ColorGradingSettings) -> ColorGradingSettings) {
         _workspace.update { it.copy(grading = transform(it.grading)) }
     }
@@ -664,7 +660,6 @@ class StudioViewModel(
         _workspace.update { it.copy(fxStack = emptyList(), statusBanner = "FX stack cleared.") }
     }
 
-    // Object Tracking Pin
     fun placeTrackingPin(normX: Float, normY: Float) {
         _workspace.update { state ->
             val currentAnchor = state.anchors.firstOrNull()
@@ -690,7 +685,6 @@ class StudioViewModel(
         }
     }
 
-    // Media Import via Android Photo Picker
     fun importVideoUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             _workspace.update { it.copy(statusBanner = "Extracting video frames for rotoscoping...") }
@@ -731,7 +725,6 @@ class StudioViewModel(
         }
     }
 
-    // Firebase AI Logic: Smart Rotoscoping & AI In-Betweening
     fun runAiRotoscope(generateIsolatedMatte: Boolean) {
         val state = _workspace.value
         viewModelScope.launch {
@@ -850,7 +843,6 @@ class StudioViewModel(
         _aiState.value = AiTaskState.Idle
     }
 
-    // Cloud Sync & Collaboration
     fun newBlankProject() {
         playbackJob?.cancel()
         val preservedSwatches = _workspace.value.savedColorSwatches
@@ -863,7 +855,8 @@ class StudioViewModel(
     }
 
     fun saveProjectToCloud() {
-        if (isGuestMode) {
+        val repo = repository
+        if (isGuestMode || repo == null) {
             _workspace.update {
                 it.copy(statusBanner = "Offline Guest mode: Cloud Sync requires Google Sign-In. Export locally anytime.")
             }
@@ -872,7 +865,7 @@ class StudioViewModel(
         val state = _workspace.value
         viewModelScope.launch {
             _workspace.update { it.copy(cloudSyncBusy = true) }
-            val result = repository.saveProject(
+            val result = repo.saveProject(
                 existingProjectId = state.projectId,
                 existingMemberUids = state.memberUids,
                 title = state.projectTitle,
@@ -989,7 +982,8 @@ class StudioViewModel(
     }
 
     fun inviteCollaborator(collaboratorUid: String) {
-        if (isGuestMode) {
+        val repo = repository
+        if (isGuestMode || repo == null) {
             _workspace.update { it.copy(statusBanner = "Offline Guest mode: Sign in with Google to invite collaborators.") }
             return
         }
@@ -1000,7 +994,7 @@ class StudioViewModel(
             return
         }
         viewModelScope.launch {
-            val res = repository.addCollaborator(projId, state.memberUids, collaboratorUid)
+            val res = repo.addCollaborator(projId, state.memberUids, collaboratorUid)
             res.onSuccess {
                 _workspace.update {
                     it.copy(
@@ -1015,7 +1009,8 @@ class StudioViewModel(
     }
 
     fun postFrameComment(body: String) {
-        if (isGuestMode) {
+        val repo = repository
+        if (isGuestMode || repo == null) {
             _workspace.update { it.copy(statusBanner = "Offline Guest mode: Sign in with Google to post cloud comments.") }
             return
         }
@@ -1026,7 +1021,7 @@ class StudioViewModel(
             return
         }
         viewModelScope.launch {
-            val res = repository.addFrameComment(
+            val res = repo.addFrameComment(
                 projectId = projId,
                 memberUids = state.memberUids,
                 frameNumber = state.currentFrame + 1,
@@ -1041,9 +1036,10 @@ class StudioViewModel(
     }
 
     fun deleteCloudProject(projectId: String) {
-        if (isGuestMode) return
+        val repo = repository
+        if (isGuestMode || repo == null) return
         viewModelScope.launch {
-            val res = repository.deleteProject(projectId)
+            val res = repo.deleteProject(projectId)
             res.onSuccess {
                 _workspace.update { state ->
                     if (state.projectId == projectId) state.copy(projectId = null, statusBanner = "Deleted cloud project.")
@@ -1055,7 +1051,6 @@ class StudioViewModel(
         }
     }
 
-    // Export Engine
     fun startExport(context: Context, format: ExportFormat, includeAlpha: Boolean = format.supportsAlpha) {
         val state = _workspace.value
         viewModelScope.launch {
@@ -1109,10 +1104,23 @@ class StudioViewModel(
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY])
-                val databaseId = app.getString(com.example.R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
+                val repo = if (isGuestMode) {
+                    null
+                } else {
+                    try {
+                        val databaseId = app.getString(com.example.R.string.firestore_database_id)
+                        val db = if (databaseId.isNotBlank()) {
+                            FirebaseFirestore.getInstance(databaseId)
+                        } else {
+                            FirebaseFirestore.getInstance()
+                        }
+                        StudioRepository(db)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
                 StudioViewModel(
-                    repository = StudioRepository(db),
+                    repository = repo,
                     aiService = AiStudioService(),
                     currentUserId = currentUserId,
                     isGuestMode = isGuestMode
