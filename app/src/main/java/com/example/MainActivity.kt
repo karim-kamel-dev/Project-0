@@ -35,10 +35,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // STEP 1: Configure App Check with launch intent before any UI, ViewModels, or Firebase calls
-                try {
+        try {
             configureAppCheck(this, intent)
         } catch (_: Exception) {
         }
+
         // STEP 2: Enable Edge-to-Edge and render Compose workspace
         enableEdgeToEdge()
         setContent {
@@ -51,22 +52,32 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AppNavigation() {
-    val auth = Firebase.auth
-    var currentUser by remember { mutableStateOf(auth.currentUser) }
+    val auth = remember {
+        try {
+            Firebase.auth
+        } catch (_: Exception) {
+            null
+        }
+    }
+    var currentUser by remember { mutableStateOf(auth?.currentUser) }
+
     var isGuestMode by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(auth) {
+        val currentAuth = auth ?: return@DisposableEffect onDispose {}
         val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
             currentUser = firebaseAuth.currentUser
             if (firebaseAuth.currentUser != null) {
                 isGuestMode = false
             }
         }
-        auth.addAuthStateListener(listener)
-        onDispose { auth.removeAuthStateListener(listener) }
+        currentAuth.addAuthStateListener(listener)
+        onDispose {
+            currentAuth.removeAuthStateListener(listener)
+        }
     }
 
     val user = currentUser
@@ -74,7 +85,7 @@ fun AppNavigation() {
         AuthScreen(
             onAuthSuccess = {
                 isGuestMode = false
-                currentUser = auth.currentUser
+                currentUser = auth?.currentUser
             },
             onSkip = {
                 isGuestMode = true
@@ -105,7 +116,7 @@ fun AppNavigation() {
                                     Log.w("Auth", "Failed to clear credential state: ${e.message}")
                                 } finally {
                                     isGuestMode = false
-                                    auth.signOut()
+                                    auth?.signOut()
                                 }
                             }
                         }
@@ -115,3 +126,4 @@ fun AppNavigation() {
         }
     }
 }
+
