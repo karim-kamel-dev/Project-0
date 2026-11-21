@@ -725,7 +725,7 @@ fun BlueprintDialog(onDismiss: () -> Unit) {
             modifier = Modifier.fillMaxWidth()
         ) {
             Column {
-                DialogTitleBar("AnimaStudio Pro — System Blueprint", onDismiss)
+                DialogTitleBar("kk studio - System Blueprint", onDismiss)
                 Column(
                     modifier = Modifier
                         .heightIn(max = 520.dp)
