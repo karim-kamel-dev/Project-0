@@ -448,7 +448,7 @@ object StudioEngine {
         onProgress: (Int, Int, String) -> Unit
     ): Result<Triple<File, String, String>> = withContext(Dispatchers.IO) {
         try {
-            val safeName = projectTitle.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifEmpty { "AnimaStudio_Export" }
+            val safeName = projectTitle.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifEmpty { "kk_studio_Export" }
             val exportRoot = File(context.filesDir, "exports").apply { mkdirs() }
 
             when (format) {
@@ -481,7 +481,7 @@ object StudioEngine {
                     }
                     val manifest = File(seqDir, "render_manifest.txt")
                     manifest.writeText(
-                        "AnimaStudio Pro Lossless Export\n" +
+                        "kk studio Lossless Export\n" +
                             "Project: $projectTitle\nTarget Spec: ${resolutionPreset.widthPx}x${resolutionPreset.heightPx} @ ${fps}fps\n" +
                             "Rendered Frames: $frameCount (${format.label})\n" +
                             "Directory: ${seqDir.absolutePath}\n"
@@ -500,7 +500,7 @@ object StudioEngine {
                     onProgress(1, 2, "Compiling After Effects ExtendScript & Toon Boom XML bundle")
                     val outFile = File(exportRoot, "${safeName}_bundle.jsx")
                     val jsx = buildString {
-                        appendLine("// AnimaStudio Pro Desktop Suite Bridge (After Effects / Toon Boom)")
+                        appendLine("// kk studio Desktop Suite Bridge (After Effects / Toon Boom)")
                         appendLine("app.beginUndoGroup(\"$projectTitle\");")
                         appendLine("var comp = app.project.items.addComp(\"$projectTitle\", ${resolutionPreset.widthPx}, ${resolutionPreset.heightPx}, 1.0, ${frameCount.toFloat() / fps}, $fps);")
                         layers.forEachIndexed { idx, layer ->
