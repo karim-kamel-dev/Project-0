@@ -9,12 +9,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.data.AiStudioService
 import com.example.data.StudioRepository
 import com.example.engine.StudioEngine
 import com.example.model.AiTaskState
 import com.example.model.CanvasStroke
-import com.example.model.CloudUiState
+import com.example.model.LocalUiState
 import com.example.model.ColorGradingSettings
 import com.example.model.DefaultStudioSwatches
 import com.example.model.ExportFormat
@@ -34,8 +33,6 @@ import com.example.model.StudioLayer
 import com.example.model.StudioTool
 import com.example.model.ToolOptions
 import com.example.model.TrackedAnchor
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -84,7 +81,7 @@ data class WorkspaceUiState(
     val fxStack: List<FxEffectItem> = emptyList(),
     val anchors: List<TrackedAnchor> = emptyList(),
     val statusBanner: String? = null,
-    val cloudSyncBusy: Boolean = false,
+    val localSaveBusy: Boolean = false,
     val isGuestMode: Boolean = false
 )
 
@@ -117,7 +114,6 @@ private fun defaultStudioLayers(): List<StudioLayer> = listOf(
 
 class StudioViewModel(
     private val repository: StudioRepository?,
-    private val aiService: AiStudioService,
     val currentUserId: String,
     val isGuestMode: Boolean = false
 ) : ViewModel() {
@@ -136,58 +132,53 @@ class StudioViewModel(
     private val _exportState = MutableStateFlow<ExportState>(ExportState.Idle)
     val exportState: StateFlow<ExportState> = _exportState.asStateFlow()
 
-    val cloudProjects: StateFlow<CloudUiState<List<ProjectDocument>>> =
+    val localProjects: StateFlow<LocalUiState<List<ProjectDocument>>> =
         if (isGuestMode || repository == null) {
-            MutableStateFlow<CloudUiState<List<ProjectDocument>>>(CloudUiState.Success(emptyList())).asStateFlow()
+            MutableStateFlow<LocalUiState<List<ProjectDocument>>>(LocalUiState.Success(emptyList())).asStateFlow()
         } else {
             repository.observeProjects(currentUserId)
-                .map<List<ProjectDocument>, CloudUiState<List<ProjectDocument>>> { CloudUiState.Success(it) }
+                .map<List<ProjectDocument>, LocalUiState<List<ProjectDocument>>> { LocalUiState.Success(it) }
                 .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val root = firestoreError ?: error
-                    Log.w(TAG, "Error observing cloud projects", root)
-                    emit(CloudUiState.Error(root.message ?: "Failed to load cloud projects"))
+                    if (error is CancellationException) throw error
+                    val root = error
+                    Log.w(TAG, "Error observing local projects", root)
+                    emit(LocalUiState.Error(root.message ?: "Failed to load local projects"))
                 }
                 .stateIn(
                     scope = viewModelScope,
                     started = SharingStarted.WhileSubscribed(5000L),
-                    initialValue = CloudUiState.Loading
+                    initialValue = LocalUiState.Loading
                 )
         }
 
     @Suppress("OPT_IN_USAGE")
-    val frameComments: StateFlow<CloudUiState<List<FrameComment>>> =
+    val frameComments: StateFlow<LocalUiState<List<FrameComment>>> =
         if (isGuestMode || repository == null) {
-            MutableStateFlow<CloudUiState<List<FrameComment>>>(CloudUiState.Success(emptyList())).asStateFlow()
+            MutableStateFlow<LocalUiState<List<FrameComment>>>(LocalUiState.Success(emptyList())).asStateFlow()
         } else {
             _workspace.map { it.projectId }
                 .flatMapLatest { projId ->
                     if (projId.isNullOrBlank()) {
-                        flowOf(CloudUiState.Success(emptyList()))
+                        flowOf(LocalUiState.Success(emptyList()))
                     } else {
                         repository.observeFrameComments(projId, currentUserId)
-                            .map<List<FrameComment>, CloudUiState<List<FrameComment>>> { CloudUiState.Success(it) }
+                            .map<List<FrameComment>, LocalUiState<List<FrameComment>>> { LocalUiState.Success(it) }
                             .catch { error ->
-                                val firestoreError = generateSequence(error) { it.cause }
-                                    .filterIsInstance<FirebaseFirestoreException>()
-                                    .firstOrNull()
-                                if (firestoreError == null && error is CancellationException) throw error
-                                val root = firestoreError ?: error
-                                emit(CloudUiState.Error(root.message ?: "Failed to load comments"))
+                                if (error is CancellationException) throw error
+                                val root = error
+                                emit(LocalUiState.Error(root.message ?: "Failed to load comments"))
                             }
                     }
                 }
                 .stateIn(
                     scope = viewModelScope,
                     started = SharingStarted.WhileSubscribed(5000L),
-                    initialValue = CloudUiState.Success(emptyList())
+                    initialValue = LocalUiState.Success(emptyList())
                 )
         }
 
     private var playbackJob: Job? = null
+    private var sceneGeneration = 0L
 
     fun selectTool(tool: StudioTool) {
         _workspace.update { it.copy(activeTool = tool) }
@@ -726,124 +717,15 @@ class StudioViewModel(
     }
 
     fun runAiRotoscope(generateIsolatedMatte: Boolean) {
-        val state = _workspace.value
-        viewModelScope.launch {
-            _aiState.value = AiTaskState.Running(
-                if (generateIsolatedMatte) "Isolating foreground matte with Gemini Nano Banana 2.1..."
-                else "Analyzing subject silhouette with Gemini 3.8 Flash..."
-            )
-            val composite = StudioEngine.renderFrameToBitmap(
-                width = 960,
-                height = 540,
-                frameIndex = state.currentFrame,
-                layers = state.layers,
-                strokes = state.strokes,
-                videoFrames = state.videoFrames,
-                importedImages = state.importedImages,
-                grading = state.grading,
-                fxStack = state.fxStack,
-                anchors = state.anchors,
-                transparentBackground = false
-            )
-            val result = aiService.analyzeRotoscopeSubject(composite, generateIsolatedMatte)
-            composite.recycle()
-            result.onSuccess { roto ->
-                if (roto.isolatedBitmap != null) {
-                    val matteLayerId = "layer_roto_${UUID.randomUUID().toString().take(4)}"
-                    _workspace.update { s ->
-                        val newLayer = StudioLayer(
-                            id = matteLayerId,
-                            name = "AI Matte: ${roto.subjectLabel.take(18)}",
-                            type = LayerType.RASTER,
-                            colorTagArgb = 0xFF0F766E
-                        )
-                        val updatedImages = s.importedImages.toMutableMap().apply {
-                            put(matteLayerId, roto.isolatedBitmap)
-                        }
-                        s.copy(
-                            layers = listOf(newLayer) + s.layers,
-                            selectedLayerId = matteLayerId,
-                            importedImages = updatedImages,
-                            statusBanner = "Isolated '${roto.subjectLabel}' into new layer."
-                        )
-                    }
-                }
-                _aiState.value = AiTaskState.Success(
-                    message = "${roto.subjectLabel}: ${roto.matteDescription}",
-                    rotoscope = roto
-                )
-            }.onFailure { err ->
-                _aiState.value = AiTaskState.Error(err.localizedMessage ?: "AI rotoscoping failed.")
-            }
-        }
+        _aiState.value = AiTaskState.Error("Online AI is not included in this offline edition. Use video import and manual tracing.")
     }
 
     fun runAiInBetweening() {
-        val state = _workspace.value
-        val frameA = state.currentFrame
-        val frameB = (frameA + 1).coerceAtMost(state.frameCount - 1)
-        val layerId = state.selectedLayerId
-        val strokesA = state.strokes.filter { it.layerId == layerId && it.frameIndex == frameA }
-        val strokesB = state.strokes.filter { it.layerId == layerId && it.frameIndex == frameB }
-        if (strokesA.isEmpty() && strokesB.isEmpty()) {
-            _aiState.value = AiTaskState.Error("Draw strokes on Frame ${frameA + 1} and Frame ${frameB + 1} before generating an AI in-between.")
-            return
-        }
-
-        viewModelScope.launch {
-            _aiState.value = AiTaskState.Running("Synthesizing midpoint in-between cel with Gemini...")
-            val bmpA = StudioEngine.renderFrameToBitmap(
-                width = 640, height = 360, frameIndex = frameA,
-                layers = state.layers, strokes = state.strokes,
-                videoFrames = state.videoFrames, importedImages = state.importedImages,
-                grading = state.grading, fxStack = emptyList(), anchors = state.anchors,
-                transparentBackground = false
-            )
-            val bmpB = StudioEngine.renderFrameToBitmap(
-                width = 640, height = 360, frameIndex = frameB,
-                layers = state.layers, strokes = state.strokes,
-                videoFrames = state.videoFrames, importedImages = state.importedImages,
-                grading = state.grading, fxStack = emptyList(), anchors = state.anchors,
-                transparentBackground = false
-            )
-            val insertFrameIndex = frameA + 1
-            val result = aiService.generateAiInBetween(
-                frameABitmap = bmpA,
-                frameBBitmap = bmpB,
-                frameAStrokes = strokesA,
-                frameBStrokes = strokesB,
-                targetLayerId = layerId,
-                targetFrameIndex = insertFrameIndex,
-                activeColorArgb = state.toolOptions.activeColorArgb,
-                baseWidth = state.toolOptions.strokeWidth
-            )
-            bmpA.recycle()
-            bmpB.recycle()
-
-            result.onSuccess { (summary, generatedStrokes) ->
-                _workspace.update { s ->
-                    val shifted = s.strokes.map { st ->
-                        if (st.frameIndex >= insertFrameIndex) st.copy(frameIndex = st.frameIndex + 1) else st
-                    }
-                    s.copy(
-                        frameCount = (s.frameCount + 1).coerceAtMost(600),
-                        currentFrame = insertFrameIndex,
-                        strokes = shifted + generatedStrokes,
-                        statusBanner = "Inserted AI In-Between cel at Frame ${insertFrameIndex + 1}"
-                    )
-                }
-                _aiState.value = AiTaskState.Success(summary)
-            }.onFailure { err ->
-                _aiState.value = AiTaskState.Error(err.localizedMessage ?: "AI in-betweening failed.")
-            }
-        }
-    }
-
-    fun resetAiState() {
-        _aiState.value = AiTaskState.Idle
+        _aiState.value = AiTaskState.Error("Online AI is not included in this offline edition. Draw or duplicate frames manually.")
     }
 
     fun newBlankProject() {
+        sceneGeneration += 1
         playbackJob?.cancel()
         val preservedSwatches = _workspace.value.savedColorSwatches
         _workspace.value = WorkspaceUiState(
@@ -854,200 +736,76 @@ class StudioViewModel(
         )
     }
 
-    fun saveProjectToCloud() {
-        val repo = repository
-        if (isGuestMode || repo == null) {
-            _workspace.update {
-                it.copy(statusBanner = "Offline Guest mode: Cloud Sync requires Google Sign-In. Export locally anytime.")
-            }
-            return
-        }
-        val state = _workspace.value
+    fun saveProjectLocally() {
+        val repo = repository ?: return
+        if (_workspace.value.localSaveBusy) return
+        val generation = sceneGeneration
+        val snapshot = _workspace.value.copy(isPlaying = false, localSaveBusy = false, statusBanner = null)
+        _workspace.update { it.copy(localSaveBusy = true) }
         viewModelScope.launch {
-            _workspace.update { it.copy(cloudSyncBusy = true) }
-            val result = repo.saveProject(
-                existingProjectId = state.projectId,
-                existingMemberUids = state.memberUids,
-                title = state.projectTitle,
-                resolutionPreset = state.resolutionPreset,
-                fps = state.fps,
-                frameCount = state.frameCount,
-                layers = state.layers,
-                strokes = state.strokes,
-                grading = state.grading,
-                fxStack = state.fxStack
-            )
-            result.onSuccess { savedId ->
+            try {
+                val id = repo.saveWorkspace(snapshot)
                 _workspace.update {
-                    it.copy(
-                        projectId = savedId,
-                        cloudSyncBusy = false,
-                        statusBanner = "Synced '${state.projectTitle}' to Cloud Firestore."
-                    )
+                    if (sceneGeneration == generation) it.copy(projectId = id, localSaveBusy = false,
+                        statusBanner = "Saved locally. Changes made during saving need another save.")
+                    else it.copy(localSaveBusy = false, statusBanner = "Previous scene saved locally.")
                 }
-            }.onFailure { err ->
-                _workspace.update {
-                    it.copy(
-                        cloudSyncBusy = false,
-                        statusBanner = "Cloud sync failed: ${err.localizedMessage}"
-                    )
-                }
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                _workspace.update { it.copy(localSaveBusy = false, statusBanner = "Local save failed: ${e.localizedMessage}") }
+            } finally {
+                _workspace.update { it.copy(localSaveBusy = false) }
             }
         }
     }
 
-    fun loadCloudProject(doc: ProjectDocument) {
-        playbackJob?.cancel()
-        val restoredGrading = ColorGradingSettings(
-            exposure = (doc.grading["exposure"] ?: 0.0).toFloat(),
-            contrast = (doc.grading["contrast"] ?: 1.0).toFloat(),
-            highlights = (doc.grading["highlights"] ?: 0.0).toFloat(),
-            shadows = (doc.grading["shadows"] ?: 0.0).toFloat(),
-            saturation = (doc.grading["saturation"] ?: 1.0).toFloat(),
-            temperature = (doc.grading["temperature"] ?: 0.0).toFloat(),
-            tint = (doc.grading["tint"] ?: 0.0).toFloat(),
-            vibrance = (doc.grading["vibrance"] ?: 0.0).toFloat(),
-            vignette = (doc.grading["vignette"] ?: 0.0).toFloat(),
-            sharpening = (doc.grading["sharpening"] ?: 0.0).toFloat(),
-            liftX = (doc.grading["liftX"] ?: 0.0).toFloat(),
-            gammaX = (doc.grading["gammaX"] ?: 0.0).toFloat(),
-            gainX = (doc.grading["gainX"] ?: 0.0).toFloat(),
-            lutPreset = LutPreset.fromRaw(doc.lutPreset)
-        )
-        val restoredLayers = doc.layerSummaries.mapNotNull { m ->
-            val id = m["id"] as? String ?: return@mapNotNull null
-            val name = m["name"] as? String ?: "Layer"
-            val typeRaw = m["type"] as? String ?: LayerType.RASTER.name
-            val type = LayerType.entries.firstOrNull { it.name == typeRaw } ?: LayerType.RASTER
-            val blendRaw = m["blendMode"] as? String ?: StudioBlendMode.NORMAL.name
-            val blend = StudioBlendMode.entries.firstOrNull { it.name == blendRaw } ?: StudioBlendMode.NORMAL
-            StudioLayer(
-                id = id,
-                name = name,
-                type = type,
-                visible = m["visible"] as? Boolean ?: true,
-                opacity = (m["opacity"] as? Number)?.toFloat() ?: 1f,
-                blendMode = blend,
-                clippingMask = m["clippingMask"] as? Boolean ?: false
-            )
-        }.ifEmpty { defaultStudioLayers() }
-
-        val restoredStrokes = doc.strokeSnapshot.mapNotNull { m ->
-            val id = m["id"] as? String ?: return@mapNotNull null
-            val layerId = m["layerId"] as? String ?: restoredLayers.first().id
-            val frameIdx = (m["frameIndex"] as? Number)?.toInt() ?: 0
-            val rawPoints = m["points"] as? List<*> ?: emptyList<Any>()
-            val pts = rawPoints.mapNotNull { pItem ->
-                val pMap = pItem as? Map<*, *> ?: return@mapNotNull null
-                val x = (pMap["x"] as? Number)?.toFloat() ?: return@mapNotNull null
-                val y = (pMap["y"] as? Number)?.toFloat() ?: return@mapNotNull null
-                val pr = (pMap["p"] as? Number)?.toFloat() ?: 1f
-                StrokePoint(x, y, pr)
+    fun loadLocalProject(doc: ProjectDocument) {
+        if (_workspace.value.localSaveBusy) return
+        val generation = sceneGeneration
+        viewModelScope.launch {
+            try {
+                val saved = requireNotNull(repository).loadWorkspace(doc.id)
+                if (sceneGeneration != generation) return@launch
+                playbackJob?.cancel()
+                sceneGeneration += 1
+                _workspace.value = saved.copy(isPlaying = false, localSaveBusy = false,
+                    isGuestMode = false, statusBanner = "Opened local project '${doc.title}'.")
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                _workspace.update { it.copy(statusBanner = "Could not open local project: ${e.localizedMessage}") }
             }
-            CanvasStroke(
-                id = id,
-                layerId = layerId,
-                frameIndex = frameIdx,
-                isVector = m["isVector"] as? Boolean ?: false,
-                isEraser = m["isEraser"] as? Boolean ?: false,
-                colorArgb = (m["colorArgb"] as? Number)?.toLong() ?: 0xFF111318L,
-                baseWidth = (m["baseWidth"] as? Number)?.toFloat() ?: 8f,
-                opacity = (m["opacity"] as? Number)?.toFloat() ?: 1f,
-                feathering = 0f,
-                points = pts
-            )
         }
-
-        val restoredFx = doc.fxNames.mapNotNull { raw ->
-            val t = FxType.entries.firstOrNull { it.name == raw } ?: return@mapNotNull null
-            FxEffectItem(id = "fx_${t.name}", type = t)
-        }
-
-        val preservedSwatches = _workspace.value.savedColorSwatches
-        _workspace.value = WorkspaceUiState(
-            projectId = doc.id,
-            memberUids = doc.memberUids,
-            projectTitle = doc.title,
-            resolutionPreset = ResolutionPreset.fromRaw(doc.resolutionPreset),
-            fps = doc.fps.toInt().coerceIn(12, 120),
-            frameCount = doc.frameCount.toInt().coerceIn(1, 600),
-            layers = restoredLayers,
-            selectedLayerId = restoredLayers.first().id,
-            strokes = restoredStrokes,
-            grading = restoredGrading,
-            fxStack = restoredFx,
-            savedColorSwatches = preservedSwatches,
-            statusBanner = "Opened cloud project '${doc.title}'."
-        )
     }
 
     fun inviteCollaborator(collaboratorUid: String) {
-        val repo = repository
-        if (isGuestMode || repo == null) {
-            _workspace.update { it.copy(statusBanner = "Offline Guest mode: Sign in with Google to invite collaborators.") }
-            return
-        }
-        val state = _workspace.value
-        val projId = state.projectId
-        if (projId.isNullOrBlank()) {
-            _workspace.update { it.copy(statusBanner = "Save the project to Cloud first before inviting collaborators.") }
-            return
-        }
-        viewModelScope.launch {
-            val res = repo.addCollaborator(projId, state.memberUids, collaboratorUid)
-            res.onSuccess {
-                _workspace.update {
-                    it.copy(
-                        memberUids = (it.memberUids + collaboratorUid.trim()).distinct(),
-                        statusBanner = "Added collaborator $collaboratorUid"
-                    )
-                }
-            }.onFailure { err ->
-                _workspace.update { it.copy(statusBanner = err.localizedMessage ?: "Invite failed.") }
-            }
-        }
+        _workspace.update { it.copy(statusBanner = "Collaboration is not available in the offline edition.") }
     }
 
     fun postFrameComment(body: String) {
-        val repo = repository
-        if (isGuestMode || repo == null) {
-            _workspace.update { it.copy(statusBanner = "Offline Guest mode: Sign in with Google to post cloud comments.") }
-            return
-        }
         val state = _workspace.value
-        val projId = state.projectId
-        if (projId.isNullOrBlank()) {
-            _workspace.update { it.copy(statusBanner = "Save the project to Cloud first to post frame comments.") }
+        val id = state.projectId
+        if (id == null) {
+            _workspace.update { it.copy(statusBanner = "Save the project locally before adding notes.") }
             return
         }
         viewModelScope.launch {
-            val res = repo.addFrameComment(
-                projectId = projId,
-                memberUids = state.memberUids,
-                frameNumber = state.currentFrame + 1,
-                body = body
-            )
-            res.onSuccess {
-                _workspace.update { it.copy(statusBanner = "Posted comment on Frame ${state.currentFrame + 1}") }
-            }.onFailure { err ->
-                _workspace.update { it.copy(statusBanner = err.localizedMessage ?: "Comment failed.") }
-            }
+            requireNotNull(repository).addFrameComment(id, emptyList(), state.currentFrame + 1, body)
+                .onSuccess { _workspace.update { it.copy(statusBanner = "Frame note saved on this device.") } }
+                .onFailure { error -> _workspace.update { it.copy(statusBanner = error.localizedMessage ?: "Could not save note.") } }
         }
     }
 
-    fun deleteCloudProject(projectId: String) {
-        val repo = repository
-        if (isGuestMode || repo == null) return
+    fun deleteLocalProject(projectId: String) {
+        if (_workspace.value.localSaveBusy) return
         viewModelScope.launch {
-            val res = repo.deleteProject(projectId)
-            res.onSuccess {
-                _workspace.update { state ->
-                    if (state.projectId == projectId) state.copy(projectId = null, statusBanner = "Deleted cloud project.")
-                    else state.copy(statusBanner = "Deleted cloud project.")
+            requireNotNull(repository).deleteProject(projectId)
+                .onSuccess {
+                    _workspace.update { state ->
+                        if (state.projectId == projectId) state.copy(projectId = null, statusBanner = "Deleted local project.")
+                        else state.copy(statusBanner = "Deleted local project.")
+                    }
                 }
-            }.onFailure { err ->
-                _workspace.update { it.copy(statusBanner = err.localizedMessage ?: "Delete failed.") }
-            }
+                .onFailure { error -> _workspace.update { it.copy(statusBanner = error.localizedMessage ?: "Delete failed.") } }
         }
     }
 
@@ -1098,33 +856,10 @@ class StudioViewModel(
     companion object {
         private const val TAG = "StudioViewModel"
 
-        fun provideFactory(
-            currentUserId: String,
-            isGuestMode: Boolean = false
-        ): ViewModelProvider.Factory = viewModelFactory {
+        fun provideFactory(): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY])
-                val repo = if (isGuestMode) {
-                    null
-                } else {
-                    try {
-                        val databaseId = app.getString(com.example.R.string.firestore_database_id)
-                        val db = if (databaseId.isNotBlank()) {
-                            FirebaseFirestore.getInstance(databaseId)
-                        } else {
-                            FirebaseFirestore.getInstance()
-                        }
-                        StudioRepository(db)
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-                StudioViewModel(
-                    repository = repo,
-                    aiService = AiStudioService(),
-                    currentUserId = currentUserId,
-                    isGuestMode = isGuestMode
-                )
+                StudioViewModel(repository = StudioRepository(app), currentUserId = "local", isGuestMode = false)
             }
         }
     }
