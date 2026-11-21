@@ -139,7 +139,7 @@ fun ClassicMenuBar(
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = "AnimaStudio",
+                    text = "kk studio",
                     style = MaterialTheme.typography.labelMedium,
                     color = StudioCanvasWhite,
                     fontWeight = FontWeight.Bold
