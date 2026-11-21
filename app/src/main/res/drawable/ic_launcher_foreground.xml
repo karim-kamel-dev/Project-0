@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/animastudio_icon_fg_1795027129442"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#1FFFFFFF" android:pathData="M0,0H108V32Q54,57 0,35Z" />
+    <path android:fillColor="#24001962" android:pathData="M41,33H48V55L62,43H72L57,58L73,78H63L49,61V78H41Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M39,30H47V54L60,41H71L55,57L72,77H61L47,60V77H39Z" />
+</vector>
