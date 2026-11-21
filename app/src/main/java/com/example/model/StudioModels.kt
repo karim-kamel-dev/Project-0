@@ -2,10 +2,6 @@ package com.example.model
 
 import android.graphics.Bitmap
 import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
 
 enum class StudioTool(val label: String, val shortcut: String) {
     SELECT("Select / Transform", "V"),
@@ -14,7 +10,7 @@ enum class StudioTool(val label: String, val shortcut: String) {
     ERASER("Eraser", "E"),
     FILL("Paint Bucket", "G"),
     EYEDROPPER("Eyedropper", "I"),
-    ROTOSCOPE_WAND("AI Rotoscope", "W"),
+    ROTOSCOPE_WAND("Manual Rotoscope", "W"),
     TRACKER_PIN("Object Tracker", "T")
 }
 
@@ -97,7 +93,7 @@ enum class InspectorTab(val label: String) {
     LAYERS("Layers"),
     COLOR("Color"),
     FX("FX"),
-    AI_ROTO("AI & Track")
+    AI_ROTO("Track & Notes")
 }
 
 enum class TopMenu(val label: String) {
@@ -249,16 +245,15 @@ sealed interface ExportState {
     data class Error(val message: String) : ExportState
 }
 
-sealed interface CloudUiState<out T> {
-    data object Loading : CloudUiState<Nothing>
-    data class Success<T>(val data: T) : CloudUiState<T>
-    data class Error(val message: String) : CloudUiState<Nothing>
+sealed interface LocalUiState<out T> {
+    data object Loading : LocalUiState<Nothing>
+    data class Success<T>(val data: T) : LocalUiState<T>
+    data class Error(val message: String) : LocalUiState<Nothing>
 }
 
 @Keep
-@IgnoreExtraProperties
 data class ProjectDocument(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val ownerId: String = "",
     val memberUids: List<String> = emptyList(),
     val title: String = "Untitled Cel Scene",
@@ -271,20 +266,19 @@ data class ProjectDocument(
     val fxNames: List<String> = emptyList(),
     val layerSummaries: List<Map<String, Any>> = emptyList(),
     val strokeSnapshot: List<Map<String, Any>> = emptyList(),
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
 
 @Keep
-@IgnoreExtraProperties
 data class FrameComment(
-    @DocumentId val id: String = "",
+    val id: String = "",
     val projectId: String = "",
     val authorId: String = "",
     val authorName: String = "",
     val memberUids: List<String> = emptyList(),
     val frameNumber: Long = 1L,
     val body: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null
 )
