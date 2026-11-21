@@ -80,8 +80,8 @@ import com.example.viewmodel.WorkspaceUiState
 fun ClassicMenuBar(
     state: WorkspaceUiState,
     onNewProject: () -> Unit,
-    onOpenCloudProjects: () -> Unit,
-    onSaveToCloud: () -> Unit,
+    onOpenLocalProjects: () -> Unit,
+    onSaveLocal: () -> Unit,
     onImportVideo: () -> Unit,
     onImportImage: () -> Unit,
     onOpenExport: () -> Unit,
@@ -173,17 +173,13 @@ fun ClassicMenuBar(
                         when (menu) {
                             TopMenu.FILE -> {
                                 MenuRow("New Blank Scene", "Ctrl+N") { openMenu = null; onNewProject() }
-                                MenuRow("Cloud Projects & Share...", "Ctrl+O") { openMenu = null; onOpenCloudProjects() }
-                                MenuRow("Save / Sync to Cloud", "Ctrl+S") { openMenu = null; onSaveToCloud() }
+                                MenuRow("Local Projects...", "Ctrl+O") { openMenu = null; onOpenLocalProjects() }
+                                MenuRow("Save on Device", "Ctrl+S") { openMenu = null; onSaveLocal() }
                                 HorizontalDivider(color = StudioBezelGray)
                                 MenuRow("Import Video for Rotoscoping...", "Ctrl+I") { openMenu = null; onImportVideo() }
                                 MenuRow("Import Reference Image...", "Ctrl+Shift+I") { openMenu = null; onImportImage() }
                                 HorizontalDivider(color = StudioBezelGray)
                                 MenuRow("Export Settings...", "Ctrl+E") { openMenu = null; onOpenExport() }
-                                MenuRow(
-                                    if (state.isGuestMode) "Sign In with Google..." else "Sign Out of Studio",
-                                    ""
-                                ) { openMenu = null; onSignOut() }
                             }
                             TopMenu.EDIT -> {
                                 MenuRow("Undo Stroke", "Ctrl+Z") { openMenu = null; onUndo() }
@@ -228,7 +224,7 @@ fun ClassicMenuBar(
                             TopMenu.FRAME -> {
                                 MenuRow("Insert Keyframe", "F6") { openMenu = null; onInsertFrame() }
                                 MenuRow("Duplicate Current Frame", "F5") { openMenu = null; onDuplicateFrame() }
-                                MenuRow("AI In-Between (Gemini)", "Shift+F6") { openMenu = null; onAiInBetween() }
+                                MenuRow("Online AI unavailable", "Shift+F6") { openMenu = null; onAiInBetween() }
                                 MenuRow("Delete Current Frame", "Shift+F5") { openMenu = null; onDeleteFrame() }
                                 HorizontalDivider(color = StudioBezelGray)
                                 listOf(12, 24, 30, 60, 120).forEach { rate ->
@@ -275,7 +271,7 @@ fun ClassicMenuBar(
                             }
                             TopMenu.HELP -> {
                                 MenuRow("Product & Tech Stack Blueprint", "F1") { openMenu = null; onOpenBlueprint() }
-                                MenuRow("AI Smart Rotoscope Guide", "") {
+                                MenuRow("Tracking & Frame Notes", "") {
                                     openMenu = null; onSelectInspector(InspectorTab.AI_ROTO)
                                 }
                             }
@@ -290,7 +286,7 @@ fun ClassicMenuBar(
             Text(
                 text = buildString {
                     append("${state.projectTitle} • ${state.resolutionPreset.widthPx}×${state.resolutionPreset.heightPx} @ ${state.fps}fps")
-                    if (state.isGuestMode) append(" • Offline")
+                    append(" • Offline")
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = StudioInkMuted,
