@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
@@ -64,7 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
-import com.example.model.CloudUiState
+import com.example.model.LocalUiState
 import com.example.model.ExportFormat
 import com.example.model.ExportState
 import com.example.model.ProjectDocument
@@ -649,180 +648,60 @@ fun ExportStudioDialog(
 }
 
 @Composable
-fun CloudProjectsDialog(
+fun LocalProjectsDialog(
     currentUserId: String,
     state: WorkspaceUiState,
-    projectsState: CloudUiState<List<ProjectDocument>>,
+    projectsState: LocalUiState<List<ProjectDocument>>,
     onUpdateTitle: (String) -> Unit,
-    onSaveToCloud: () -> Unit,
+    onSaveLocal: () -> Unit,
     onLoadProject: (ProjectDocument) -> Unit,
     onDeleteProject: (String) -> Unit,
     onInviteCollaborator: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     BackHandler { onDismiss() }
-    val clipboard = LocalClipboardManager.current
-    var collaboratorUid by remember { mutableStateOf("") }
-
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
+    pendingDelete?.let { id ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete local project?") },
+            text = { Text("The saved project and its notes will be removed from this device. This cannot be undone.") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = {
+                onDeleteProject(id); pendingDelete = null
+            }) { Text("Delete") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } }
+        )
+    }
     Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            color = StudioCanvasWhite,
-            border = BorderStroke(1.dp, StudioHairlineBorder),
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Surface(color = StudioCanvasWhite, shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth()) {
             Column {
-                DialogTitleBar("Cloud Projects & Collaboration", onDismiss)
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 520.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (state.isGuestMode) {
-                        Surface(
-                            color = StudioCobaltContainer,
-                            border = BorderStroke(1.dp, StudioCobalt),
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Offline / Guest Mode: Canvas, Timeline, Color, FX & Local 4K/8K Export are active. Sign in with Google from File → Sign In to sync to Cloud.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = StudioCobalt,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
+                DialogTitleBar("Local Projects", onDismiss)
+                Column(modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Projects and notes stay on this device. Uninstalling the app or clearing its data removes them. Save before switching scenes.",
+                        style = MaterialTheme.typography.bodySmall, color = StudioInkMuted)
+                    OutlinedTextField(value = state.projectTitle, onValueChange = onUpdateTitle,
+                        label = { Text("Active Scene Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Button(onClick = onSaveLocal, enabled = !state.localSaveBusy,
+                        modifier = Modifier.fillMaxWidth().testTag("save_local_button")) {
+                        Text(if (state.localSaveBusy) "Saving..." else "Save Project on Device")
                     }
-
-                    // Active Scene Save + Title
-                    OutlinedTextField(
-                        value = state.projectTitle,
-                        onValueChange = onUpdateTitle,
-                        label = { Text("Active Scene Title") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Button(
-                        onClick = onSaveToCloud,
-                        enabled = !state.cloudSyncBusy && !state.isGuestMode,
-                        colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt, contentColor = StudioCanvasWhite),
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("save_cloud_button")
-                    ) {
-                        Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            when {
-                                state.isGuestMode -> "Cloud Sync Unavailable in Guest Mode"
-                                state.projectId == null -> "Save New Project to Cloud"
-                                else -> "Sync Updates to Cloud"
-                            }
-                        )
-                    }
-
                     HorizontalDivider(color = StudioBezelGray)
-
-                    // Your Studio UID & Invite Collaborator
-                    Text("Team Collaboration", style = MaterialTheme.typography.titleSmall)
-                    Surface(
-                        color = StudioPanelLight,
-                        border = BorderStroke(1.dp, StudioHairlineBorder),
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Your Studio UID", style = MaterialTheme.typography.labelSmall, color = StudioInkMuted)
-                                Text(currentUserId, style = MaterialTheme.typography.labelMedium, color = StudioInkBlack, maxLines = 1)
-                            }
-                            Icon(
-                                Icons.Filled.ContentCopy,
-                                contentDescription = "Copy Studio UID",
-                                tint = StudioCobalt,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clickable { clipboard.setText(AnnotatedString(currentUserId)) }
-                            )
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = collaboratorUid,
-                            onValueChange = { collaboratorUid = it },
-                            placeholder = { Text("Collaborator Studio UID...") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                if (collaboratorUid.isNotBlank()) {
-                                    onInviteCollaborator(collaboratorUid)
-                                    collaboratorUid = ""
-                                }
-                            },
-                            shape = MaterialTheme.shapes.small,
-                            colors = ButtonDefaults.buttonColors(containerColor = StudioTeal, contentColor = StudioCanvasWhite)
-                        ) {
-                            Icon(Icons.Filled.PersonAdd, contentDescription = "Add Collaborator", modifier = Modifier.size(18.dp))
-                        }
-                    }
-
-                    HorizontalDivider(color = StudioBezelGray)
-                    Text("Your Synced & Shared Scenes", style = MaterialTheme.typography.titleSmall)
-
+                    Text("Saved Scenes", style = MaterialTheme.typography.titleSmall)
                     when (projectsState) {
-                        is CloudUiState.Loading -> Text("Syncing cloud scenes...", style = MaterialTheme.typography.bodySmall, color = StudioInkMuted)
-                        is CloudUiState.Error -> Text(projectsState.message, style = MaterialTheme.typography.bodySmall, color = StudioVermilion)
-                        is CloudUiState.Success -> {
-                            if (projectsState.data.isEmpty()) {
-                                Text("No cloud projects yet. Tap Save New Project above.", style = MaterialTheme.typography.bodySmall, color = StudioInkMuted)
-                            } else {
-                                projectsState.data.forEach { proj ->
-                                    Surface(
-                                        color = if (proj.id == state.projectId) StudioCobaltContainer else StudioPanelLight,
-                                        border = BorderStroke(1.dp, if (proj.id == state.projectId) StudioCobalt else StudioHairlineBorder),
-                                        shape = MaterialTheme.shapes.small,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                onLoadProject(proj)
-                                                onDismiss()
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(proj.title, style = MaterialTheme.typography.titleSmall, color = StudioInkBlack)
-                                                Text(
-                                                    "${proj.resolutionPreset} • ${proj.fps}fps • ${proj.frameCount}f • ${proj.memberUids.size} member(s)",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = StudioInkMuted
-                                                )
-                                            }
-                                            if (proj.ownerId == currentUserId) {
-                                                Icon(
-                                                    Icons.Filled.DeleteOutline,
-                                                    contentDescription = "Delete Project",
-                                                    tint = StudioVermilion,
-                                                    modifier = Modifier
-                                                        .size(20.dp)
-                                                        .clickable { onDeleteProject(proj.id) }
-                                                )
-                                            }
-                                        }
+                        is LocalUiState.Loading -> Text("Loading local scenes...")
+                        is LocalUiState.Error -> Text(projectsState.message, color = StudioVermilion)
+                        is LocalUiState.Success -> {
+                            if (projectsState.data.isEmpty()) Text("No local projects yet.")
+                            projectsState.data.forEach { project ->
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    androidx.compose.material3.TextButton(onClick = { onLoadProject(project); onDismiss() },
+                                        enabled = !state.localSaveBusy, modifier = Modifier.weight(1f)) {
+                                        Text("${project.title}  (${project.fps} fps, ${project.frameCount} frames)")
+                                    }
+                                    androidx.compose.material3.TextButton(onClick = { pendingDelete = project.id }, enabled = !state.localSaveBusy) {
+                                        Text("Delete", color = StudioVermilion)
                                     }
                                 }
                             }
@@ -833,6 +712,7 @@ fun CloudProjectsDialog(
         }
     }
 }
+
 
 @Composable
 fun BlueprintDialog(onDismiss: () -> Unit) {
@@ -859,12 +739,12 @@ fun BlueprintDialog(onDismiss: () -> Unit) {
                             "• Dynamic Tool Options Bar (Stroke, Pressure Curve, Tilt, Feather, Blend, Snap)\n" +
                             "• Left Tool Palette (V/B/P/E/G/I/W/T)\n" +
                             "• Center Hybrid Stage with Onion Skinning & HUD\n" +
-                            "• Right Dockable Inspector (Layers, Color, FX, AI/Collab)\n" +
+                            "• Right Dockable Inspector (Layers, Color, FX, Track/Notes)\n" +
                             "• Bottom Multi-Track NLE + Keyframe Sub-Timeline"
                     )
                     BlueprintSection(
                         "2. Dual-Platform Engine Tech Stack",
-                        "• Android Workstation (Live): Kotlin + Jetpack Compose + Hardware Canvas/AGSL + MediaMetadataRetriever + MediaCodec/MediaMuxer + Firebase AI Logic + Cloud Firestore.\n" +
+                        "• Android Workstation (Live): Kotlin + Jetpack Compose + Hardware Canvas/AGSL + MediaMetadataRetriever + MediaCodec/MediaMuxer + Device-Local Project Storage.\n" +
                             "• Desktop Pro Core Blueprint: C++20 / Qt 6 docking chrome, Metal (macOS) / Vulkan (Win/Linux) GPU tile renderer, OpenColorIO (OCIO) 32-bit float LUT pipeline, FFmpeg/ProRes SDK."
                     )
                     BlueprintSection(
