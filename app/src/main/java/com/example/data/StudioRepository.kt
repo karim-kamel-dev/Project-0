@@ -1,303 +1,158 @@
 package com.example.data
 
 import android.content.Context
-import com.example.R
-import com.example.model.CanvasStroke
-import com.example.model.ColorGradingSettings
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.AtomicFile
+import android.util.Base64
 import com.example.model.FrameComment
-import com.example.model.FxEffectItem
 import com.example.model.ProjectDocument
-import com.example.model.ResolutionPreset
-import com.example.model.StudioLayer
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.snapshots
+import com.example.viewmodel.WorkspaceUiState
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonParser
+import com.google.gson.TypeAdapter
+import com.google.gson.reflect.TypeToken
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonWriter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
 
-class StudioRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
-) {
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
-
-    private fun requireUserId(): String =
-        auth.currentUser?.uid
-            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
-
-    fun observeProjects(userId: String): Flow<List<ProjectDocument>> = flow {
-        val uid = requireUserId()
-        check(uid == userId) { "Signed-in user mismatch." }
-        val path = "projects"
-        emitAll(
-            db.collection(path)
-                .whereArrayContains("memberUids", userId)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        ProjectDocument::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.updatedAt?.seconds ?: 0L }
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
-                    throw error
-                }
-        )
+/** Device-private, versioned local storage. No authentication or network client. */
+class StudioRepository(context: Context) {
+    private val directory = File(context.applicationContext.filesDir, "studio-projects").apply {
+        check(isDirectory || mkdirs()) { "Cannot create local project storage." }
     }
-
-    fun observeFrameComments(projectId: String, userId: String): Flow<List<FrameComment>> = flow {
-        val uid = requireUserId()
-        check(uid == userId) { "Signed-in user mismatch." }
-        val path = "projects/$projectId/comments"
-        emitAll(
-            db.collection("projects").document(projectId).collection("comments")
-                .whereArrayContains("memberUids", userId)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        FrameComment::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedBy { it.frameNumber }
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
-                    throw error
-                }
-        )
-    }
-
-    suspend fun saveProject(
-        existingProjectId: String?,
-        existingMemberUids: List<String>,
-        title: String,
-        resolutionPreset: ResolutionPreset,
-        fps: Int,
-        frameCount: Int,
-        layers: List<StudioLayer>,
-        strokes: List<CanvasStroke>,
-        grading: ColorGradingSettings,
-        fxStack: List<FxEffectItem>
-    ): Result<String> {
-        val cleanTitle = title.trim().ifEmpty { "Untitled Cel Scene" }.take(80)
-        val clampedFps = fps.coerceIn(12, 120).toLong()
-        val clampedFrames = frameCount.coerceIn(1, 600).toLong()
-        val clampedLayerCount = layers.size.coerceIn(1, 48).toLong()
-        val gradingMap = mapOf(
-            "exposure" to grading.exposure.toDouble(),
-            "contrast" to grading.contrast.toDouble(),
-            "highlights" to grading.highlights.toDouble(),
-            "shadows" to grading.shadows.toDouble(),
-            "saturation" to grading.saturation.toDouble(),
-            "temperature" to grading.temperature.toDouble(),
-            "tint" to grading.tint.toDouble(),
-            "vibrance" to grading.vibrance.toDouble(),
-            "vignette" to grading.vignette.toDouble(),
-            "sharpening" to grading.sharpening.toDouble(),
-            "liftX" to grading.liftX.toDouble(),
-            "gammaX" to grading.gammaX.toDouble(),
-            "gainX" to grading.gainX.toDouble()
-        )
-        val fxNames = fxStack.filter { it.enabled }.take(12).map { it.type.name }
-        val layerSummaries = layers.take(24).map { layer ->
-            mapOf(
-                "id" to layer.id,
-                "name" to layer.name.take(40),
-                "type" to layer.type.name,
-                "visible" to layer.visible,
-                "opacity" to layer.opacity.toDouble(),
-                "blendMode" to layer.blendMode.name,
-                "clippingMask" to layer.clippingMask
-            )
-        }
-        val strokeSnapshot = strokes.take(200).map { stroke ->
-            mapOf(
-                "id" to stroke.id,
-                "layerId" to stroke.layerId,
-                "frameIndex" to stroke.frameIndex.toLong(),
-                "isVector" to stroke.isVector,
-                "isEraser" to stroke.isEraser,
-                "colorArgb" to stroke.colorArgb,
-                "baseWidth" to stroke.baseWidth.toDouble(),
-                "opacity" to stroke.opacity.toDouble(),
-                "points" to stroke.points.take(64).map { pt ->
-                    mapOf(
-                        "x" to pt.x.toDouble(),
-                        "y" to pt.y.toDouble(),
-                        "p" to pt.pressure.toDouble()
-                    )
-                }
-            )
-        }
-
-        var docPath = "projects"
-        return try {
-            val uid = requireUserId()
-            if (existingProjectId.isNullOrBlank()) {
-                val docRef = db.collection("projects").document()
-                docPath = docRef.path
-                val payload = mapOf(
-                    "ownerId" to uid,
-                    "memberUids" to listOf(uid),
-                    "title" to cleanTitle,
-                    "resolutionPreset" to resolutionPreset.name,
-                    "fps" to clampedFps,
-                    "frameCount" to clampedFrames,
-                    "activeLayerCount" to clampedLayerCount,
-                    "lutPreset" to grading.lutPreset.name,
-                    "grading" to gradingMap,
-                    "fxNames" to fxNames,
-                    "layerSummaries" to layerSummaries,
-                    "strokeSnapshot" to strokeSnapshot,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                docRef.set(payload).await()
-                Result.success(docRef.id)
-            } else {
-                val docRef = db.collection("projects").document(existingProjectId)
-                docPath = docRef.path
-                val updatePayload = mutableMapOf<String, Any>(
-                    "title" to cleanTitle,
-                    "resolutionPreset" to resolutionPreset.name,
-                    "fps" to clampedFps,
-                    "frameCount" to clampedFrames,
-                    "activeLayerCount" to clampedLayerCount,
-                    "lutPreset" to grading.lutPreset.name,
-                    "grading" to gradingMap,
-                    "fxNames" to fxNames,
-                    "layerSummaries" to layerSummaries,
-                    "strokeSnapshot" to strokeSnapshot,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                // Only update memberUids if owner passed updated collaborators
-                if (existingMemberUids.isNotEmpty() && existingMemberUids.contains(uid)) {
-                    updatePayload["memberUids"] = existingMemberUids.distinct().take(20)
-                }
-                docRef.update(updatePayload).await()
-                Result.success(existingProjectId)
+    private val mutex = Mutex()
+    private val revision = MutableStateFlow(0L)
+    private val gson = GsonBuilder().registerTypeHierarchyAdapter(Bitmap::class.java, object : TypeAdapter<Bitmap>() {
+        override fun write(out: JsonWriter, value: Bitmap?) {
+            if (value == null) { out.nullValue(); return }
+            val bytes = ByteArrayOutputStream().use { buffer ->
+                check(value.compress(Bitmap.CompressFormat.PNG, 100, buffer)) { "Cannot save imported image." }
+                buffer.toByteArray()
             }
-        } catch (e: CancellationException) {
+            out.value(Base64.encodeToString(bytes, Base64.NO_WRAP))
+        }
+        override fun read(input: JsonReader): Bitmap {
+            val bytes = Base64.decode(input.nextString(), Base64.DEFAULT)
+            return requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) { "Damaged saved image." }
+        }
+    }).create()
+
+    private data class SavedProject(val schemaVersion: Int = 1, val updatedAt: Long, val workspace: WorkspaceUiState)
+    private val commentListType = object : TypeToken<List<FrameComment>>() {}.type
+
+    private fun projectFile(id: String, suffix: String = ".json"): File {
+        require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}"))) { "Invalid local project ID." }
+        return File(directory, id + suffix)
+    }
+
+    private fun readText(file: File): String = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
+
+    private fun writeText(file: File, text: String) {
+        val atomic = AtomicFile(file)
+        val stream = atomic.startWrite()
+        try {
+            stream.write(text.toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(stream)
+        } catch (e: Throwable) {
+            atomic.failWrite(stream)
             throw e
-        } catch (e: Exception) {
-            val op = if (existingProjectId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE
-            handleFirestoreError(e, op, docPath)
-            Result.failure(e)
         }
     }
 
-    suspend fun addCollaborator(
-        projectId: String,
-        currentMembers: List<String>,
-        collaboratorUid: String
-    ): Result<Unit> {
-        val cleanCollab = collaboratorUid.trim()
-        val docPath = "projects/$projectId"
-        return try {
-            val uid = requireUserId()
-            require(projectId.isNotBlank()) { "Project ID is required." }
-            require(cleanCollab.matches(Regex("^[a-zA-Z0-9_\\-]{4,128}$"))) {
-                "Collaborator Studio UID must be 4-128 alphanumeric characters."
-            }
-            val updated = (currentMembers + uid + cleanCollab).distinct().take(20)
-            db.collection("projects").document(projectId)
-                .update(
-                    mapOf(
-                        "memberUids" to updated,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
+    fun observeProjects(userId: String): Flow<List<ProjectDocument>> = revision.map {
+        mutex.withLock {
+            // Include backup files so AtomicFile can recover after an interrupted save.
+            val ids = directory.listFiles().orEmpty().mapNotNull { file ->
+                when {
+                    file.name.endsWith(".notes.json") || file.name.endsWith(".notes.json.bak") -> null
+                    file.name.endsWith(".json.bak") -> file.name.removeSuffix(".json.bak")
+                    file.name.endsWith(".json") -> file.name.removeSuffix(".json")
+                    else -> null
+                }
+            }.distinct()
+            ids.map { id ->
+                val root = JsonParser.parseString(readText(projectFile(id))).asJsonObject
+                check(root["schemaVersion"].asInt == 1) { "Unsupported project version: $id" }
+                val w = root["workspace"].asJsonObject
+                ProjectDocument(id = id, ownerId = "local", memberUids = listOf("local"),
+                    title = w["projectTitle"].asString, resolutionPreset = w["resolutionPreset"].asString,
+                    fps = w["fps"].asLong, frameCount = w["frameCount"].asLong,
+                    updatedAt = root["updatedAt"].asLong)
+            }.sortedByDescending { it.updatedAt }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun saveWorkspace(workspace: WorkspaceUiState): String = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val id = workspace.projectId ?: UUID.randomUUID().toString()
+            val saved = workspace.copy(projectId = id, memberUids = listOf("local"), isGuestMode = false,
+                isPlaying = false, localSaveBusy = false, statusBanner = null,
+                redoStack = emptyList(), copiedFrameStrokes = emptyList())
+            writeText(projectFile(id), gson.toJson(SavedProject(updatedAt = System.currentTimeMillis(), workspace = saved)))
+            revision.value += 1
+            id
         }
     }
 
-    suspend fun addFrameComment(
-        projectId: String,
-        memberUids: List<String>,
-        frameNumber: Int,
-        body: String
-    ): Result<Unit> {
-        val cleanBody = body.trim()
-        var docPath = "projects/$projectId/comments"
-        return try {
-            val uid = requireUserId()
-            val displayName = (auth.currentUser?.displayName ?: auth.currentUser?.email ?: "Animator")
-                .trim()
-                .ifEmpty { "Animator" }
-                .take(60)
-            require(projectId.isNotBlank()) { "Project must be saved to Cloud before commenting." }
-            require(cleanBody.isNotEmpty() && cleanBody.length <= 280) {
-                "Comment must be 1 to 280 characters."
-            }
-            val docRef = db.collection("projects").document(projectId)
-                .collection("comments").document()
-            docPath = docRef.path
-            val safeMembers = if (memberUids.contains(uid)) memberUids else (memberUids + uid).distinct()
-            val payload = mapOf(
-                "projectId" to projectId,
-                "authorId" to uid,
-                "authorName" to displayName,
-                "memberUids" to safeMembers.take(20),
-                "frameNumber" to frameNumber.coerceIn(1, 600).toLong(),
-                "body" to cleanBody,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            docRef.set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
+    suspend fun loadWorkspace(id: String): WorkspaceUiState = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val root = JsonParser.parseString(readText(projectFile(id))).asJsonObject
+            check(root["schemaVersion"].asInt == 1) { "Unsupported local project version." }
+            val saved = gson.fromJson(root, SavedProject::class.java)
+            check(saved.workspace.layers.isNotEmpty()) { "Saved project has no layers." }
+            saved.workspace.copy(projectId = id, isPlaying = false, localSaveBusy = false)
         }
     }
 
-    suspend fun deleteProject(projectId: String): Result<Unit> {
-        val docPath = "projects/$projectId"
-        return try {
-            requireUserId()
-            require(projectId.isNotBlank()) { "Invalid project ID." }
-            db.collection("projects").document(projectId).delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
-            Result.failure(e)
+    fun observeFrameComments(projectId: String, userId: String): Flow<List<FrameComment>> = revision.map {
+        mutex.withLock { readNotes(projectId).sortedBy { note -> note.frameNumber } }
+    }.flowOn(Dispatchers.IO)
+
+    private fun readNotes(id: String): List<FrameComment> {
+        val file = projectFile(id, ".notes.json")
+        if (!file.exists() && !File(file.path + ".bak").exists()) return emptyList()
+        return gson.fromJson(readText(file), commentListType)
+    }
+
+    suspend fun addFrameComment(projectId: String, memberUids: List<String>, frameNumber: Int, body: String): Result<Unit> = localResult {
+        require(body.trim().length in 1..280) { "Note must be 1 to 280 characters." }
+        mutex.withLock {
+            require(projectFile(projectId).exists()) { "Save this project locally first." }
+            val now = System.currentTimeMillis()
+            val note = FrameComment(id = UUID.randomUUID().toString(), projectId = projectId,
+                authorId = "local", authorName = "Local note", frameNumber = frameNumber.toLong(),
+                body = body.trim(), createdAt = now, updatedAt = now)
+            writeText(projectFile(projectId, ".notes.json"), gson.toJson(readNotes(projectId) + note))
+            revision.value += 1
         }
+    }
+
+    suspend fun deleteProject(projectId: String): Result<Unit> = localResult {
+        mutex.withLock {
+            // Delete notes first so a partial failure never loses a project while retaining its notes.
+            AtomicFile(projectFile(projectId, ".notes.json")).delete()
+            check(!projectFile(projectId, ".notes.json").exists()) { "Could not delete project notes." }
+            AtomicFile(projectFile(projectId)).delete()
+            check(!projectFile(projectId).exists()) { "Could not delete local project." }
+            revision.value += 1
+        }
+    }
+
+    private suspend fun localResult(block: suspend () -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
+        try { block(); Result.success(Unit) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { Result.failure(e) }
     }
 }
