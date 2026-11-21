@@ -68,7 +68,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.AiTaskState
-import com.example.model.CloudUiState
+import com.example.model.LocalUiState
 import com.example.model.ColorGradingSettings
 import com.example.model.FrameComment
 import com.example.model.FxEffectItem
@@ -95,7 +95,7 @@ import com.example.viewmodel.WorkspaceUiState
 fun InspectorDockPanel(
     state: WorkspaceUiState,
     aiState: AiTaskState,
-    commentsState: CloudUiState<List<FrameComment>>,
+    commentsState: LocalUiState<List<FrameComment>>,
     onSelectTab: (InspectorTab) -> Unit,
     onSelectLayer: (String) -> Unit,
     onAddLayer: (LayerType) -> Unit,
@@ -738,7 +738,7 @@ private fun FxStackTabContent(
 private fun AiAndCollaborationTabContent(
     state: WorkspaceUiState,
     aiState: AiTaskState,
-    commentsState: CloudUiState<List<FrameComment>>,
+    commentsState: LocalUiState<List<FrameComment>>,
     onRunAiRotoscope: (Boolean) -> Unit,
     onRunAiInBetween: () -> Unit,
     onPostComment: (String) -> Unit
@@ -752,75 +752,9 @@ private fun AiAndCollaborationTabContent(
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("AI Smart Rotoscoping & In-Between", style = MaterialTheme.typography.titleSmall, color = StudioInkBlack)
-
-        Button(
-            onClick = { onRunAiRotoscope(false) },
-            colors = ButtonDefaults.buttonColors(containerColor = StudioCobalt, contentColor = StudioCanvasWhite),
-            shape = MaterialTheme.shapes.small,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("ai_rotoscope_analyze_button")
-        ) {
-            Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("AI Rotoscope: Detect Subject", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-        }
-
-        OutlinedButton(
-            onClick = { onRunAiRotoscope(true) },
-            shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, StudioTeal),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("ai_rotoscope_isolate_button")
-        ) {
-            Icon(Icons.Filled.AutoFixHigh, contentDescription = null, tint = StudioTeal, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Isolate Foreground Layer (Nano Banana)", style = MaterialTheme.typography.bodySmall, color = StudioTeal)
-        }
-
-        Button(
-            onClick = onRunAiInBetween,
-            colors = ButtonDefaults.buttonColors(containerColor = StudioTeal, contentColor = StudioCanvasWhite),
-            shape = MaterialTheme.shapes.small,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("ai_inbetween_button")
-        ) {
-            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("AI In-Between Frame ${state.currentFrame + 1}↔${(state.currentFrame + 2).coerceAtMost(state.frameCount)}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-        }
-
-        when (aiState) {
-            is AiTaskState.Running -> {
-                Surface(color = StudioCobaltContainer, border = BorderStroke(1.dp, StudioCobalt), shape = MaterialTheme.shapes.small) {
-                    Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = StudioCobalt)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(aiState.message, style = MaterialTheme.typography.bodySmall, color = StudioCobalt)
-                    }
-                }
-            }
-            is AiTaskState.Success -> {
-                Surface(color = StudioCanvasWhite, border = BorderStroke(1.dp, StudioTeal), shape = MaterialTheme.shapes.small) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("AI Result", style = MaterialTheme.typography.labelMedium, color = StudioTeal)
-                        Text(aiState.message, style = MaterialTheme.typography.bodySmall, color = StudioInkBlack)
-                        aiState.rotoscope?.let {
-                            Text("Tip: ${it.suggestedAction}", style = MaterialTheme.typography.labelSmall, color = StudioInkMuted)
-                        }
-                    }
-                }
-            }
-            is AiTaskState.Error -> {
-                Surface(color = MaterialTheme.colorScheme.tertiaryContainer, border = BorderStroke(1.dp, StudioVermilion), shape = MaterialTheme.shapes.small) {
-                    Text(aiState.message, style = MaterialTheme.typography.bodySmall, color = StudioVermilion, modifier = Modifier.padding(10.dp))
-                }
-            }
-            AiTaskState.Idle -> Unit
-        }
+        Text("Offline tracking & notes", style = MaterialTheme.typography.titleSmall, color = StudioInkBlack)
+        Text("Import video and trace manually. Online AI and shared review are not included in this edition.",
+            style = MaterialTheme.typography.bodySmall, color = StudioInkMuted)
 
         HorizontalDivider(color = StudioHairlineBorder)
 
@@ -833,7 +767,7 @@ private fun AiAndCollaborationTabContent(
 
         HorizontalDivider(color = StudioHairlineBorder)
 
-        Text("Cloud Frame Review Notes (F${state.currentFrame + 1})", style = MaterialTheme.typography.titleSmall, color = StudioInkBlack)
+        Text("Local Frame Notes (F${state.currentFrame + 1})", style = MaterialTheme.typography.titleSmall, color = StudioInkBlack)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedTextField(
                 value = commentDraft,
@@ -862,15 +796,15 @@ private fun AiAndCollaborationTabContent(
         }
 
         when (commentsState) {
-            is CloudUiState.Loading -> Text("Loading notes...", style = MaterialTheme.typography.bodySmall, color = StudioInkMuted)
-            is CloudUiState.Error -> Text(commentsState.message, style = MaterialTheme.typography.bodySmall, color = StudioVermilion)
-            is CloudUiState.Success -> {
+            is LocalUiState.Loading -> Text("Loading notes...", style = MaterialTheme.typography.bodySmall, color = StudioInkMuted)
+            is LocalUiState.Error -> Text(commentsState.message, style = MaterialTheme.typography.bodySmall, color = StudioVermilion)
+            is LocalUiState.Success -> {
                 if (commentsState.data.isEmpty()) {
                     Text(
                         if (state.isGuestMode) {
-                            "Offline Guest Mode: Sign in with Google from File menu to sync frame review comments."
+                            "Save this project locally before adding notes."
                         } else {
-                            "Save project to Cloud to sync frame review comments with collaborators."
+                            "Notes stay on this device. Save the project locally before adding a note."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = StudioInkMuted
