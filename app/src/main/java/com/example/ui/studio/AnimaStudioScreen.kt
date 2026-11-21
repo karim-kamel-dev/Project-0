@@ -29,7 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.VideoFile
@@ -77,11 +77,11 @@ fun AnimaStudioScreen(
     val state by viewModel.workspace.collectAsStateWithLifecycle()
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
-    val cloudProjects by viewModel.cloudProjects.collectAsStateWithLifecycle()
+    val localProjects by viewModel.localProjects.collectAsStateWithLifecycle()
     val frameComments by viewModel.frameComments.collectAsStateWithLifecycle()
 
     var showExportDialog by remember { mutableStateOf(false) }
-    var showCloudDialog by remember { mutableStateOf(false) }
+    var showLocalDialog by remember { mutableStateOf(false) }
     var showBlueprintDialog by remember { mutableStateOf(false) }
     var showSketchpadDialog by remember { mutableStateOf(false) }
     var showLayerSidePanel by remember { mutableStateOf(true) }
@@ -132,8 +132,8 @@ fun AnimaStudioScreen(
         ClassicMenuBar(
             state = state,
             onNewProject = { viewModel.newBlankProject() },
-            onOpenCloudProjects = { showCloudDialog = true },
-            onSaveToCloud = { viewModel.saveProjectToCloud() },
+            onOpenLocalProjects = { showLocalDialog = true },
+            onSaveLocal = { viewModel.saveProjectLocally() },
             onImportVideo = {
                 videoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
             },
@@ -181,7 +181,7 @@ fun AnimaStudioScreen(
             onSignOut = onSignOut
         )
 
-        // 2. Quick Utility Strip (Undo/Redo, Import Video, Layers Side Panel, Cloud Sync, Export)
+        // 2. Quick Utility Strip (Undo/Redo, Import Video, Layers Side Panel, Local Projects, Export)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -210,11 +210,11 @@ fun AnimaStudioScreen(
             }
             Spacer(modifier = Modifier.weight(1f, fill = false))
             QuickChip(
-                icon = Icons.Filled.CloudUpload,
-                label = if (state.cloudSyncBusy) "Syncing..." else "Cloud",
-                tag = "cloud_modal_btn",
+                icon = Icons.Filled.FolderOpen,
+                label = if (state.localSaveBusy) "Saving..." else "Projects",
+                tag = "local_projects_btn",
                 accent = true
-            ) { showCloudDialog = true }
+            ) { showLocalDialog = true }
             QuickChip(
                 icon = Icons.Filled.Download,
                 label = "Export",
@@ -478,17 +478,17 @@ fun AnimaStudioScreen(
         )
     }
 
-    if (showCloudDialog) {
-        CloudProjectsDialog(
+    if (showLocalDialog) {
+        LocalProjectsDialog(
             currentUserId = viewModel.currentUserId,
             state = state,
-            projectsState = cloudProjects,
+            projectsState = localProjects,
             onUpdateTitle = { viewModel.updateProjectTitle(it) },
-            onSaveToCloud = { viewModel.saveProjectToCloud() },
-            onLoadProject = { viewModel.loadCloudProject(it) },
-            onDeleteProject = { viewModel.deleteCloudProject(it) },
+            onSaveLocal = { viewModel.saveProjectLocally() },
+            onLoadProject = { viewModel.loadLocalProject(it) },
+            onDeleteProject = { viewModel.deleteLocalProject(it) },
             onInviteCollaborator = { viewModel.inviteCollaborator(it) },
-            onDismiss = { showCloudDialog = false }
+            onDismiss = { showLocalDialog = false }
         )
     }
 
