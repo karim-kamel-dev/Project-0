@@ -31,7 +31,7 @@ Six repository persistence tests passed in an isolated Robolectric test harness 
 5. Recovery of a previous atomic save after an interrupted write.
 6. Unsupported schema versions rejected without overwriting saved data.
 
-The full Android Kotlin source compiled during local checks, and the merged manifest has no network permissions. These are not proof of a successful APK build or an installed-app test. Full Android test execution and APK packaging were interrupted and have not been claimed as passing. The original binary fonts and unrelated artwork on GitHub remain unchanged. Temporary local build assets are not part of this patch.
+The full Android Kotlin source compiled during local checks, and the merged manifest has no network permissions. A subsequent assembleDebug completed successfully with the original binary fonts recovered from the authenticated repository. APK verification confirms the separate .offlinepreview ID, kk studio label, valid v2 debug signature and no network permission. The full Android unit-test task ran 19 tests: 16 passed and 3 existing test classes failed during Robolectric SDK initialization, so the full suite is not passing. No Android device was connected and no device/emulator UI test has passed. The original binary fonts and unrelated artwork on GitHub remain unchanged. Temporary local build assets are not part of this patch.
 
 The icon/name design was visually inspected as a rendered preview. The running app's revised screens, launcher behavior, startup in airplane mode, save/reopen after process death, video import, playback and exports still need device/emulator testing before this branch is considered ready.
 
