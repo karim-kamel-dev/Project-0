@@ -188,6 +188,7 @@ fun AnimaStudioScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(StudioPanelLight)
+                .testTag("utility_actions_scroll")
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
