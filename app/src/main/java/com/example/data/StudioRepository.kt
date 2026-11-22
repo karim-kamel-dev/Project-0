@@ -44,7 +44,12 @@ class StudioRepository(context: Context) {
             out.value(Base64.encodeToString(bytes, Base64.NO_WRAP))
         }
         override fun read(input: JsonReader): Bitmap {
-            val bytes = Base64.decode(input.nextString(), Base64.DEFAULT)
+            val encoded = input.nextString()
+            require(encoded.length <= 32_000_000) { "Image is too large." }
+            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            require(options.outWidth.toLong() * options.outHeight in 1..8_294_400L) { "Image exceeds the import pixel budget." }
             return requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) { "Damaged saved image." }
         }
     }).create()
@@ -99,7 +104,7 @@ class StudioRepository(context: Context) {
             val id = workspace.projectId ?: UUID.randomUUID().toString()
             val saved = workspace.copy(projectId = id, memberUids = listOf("local"), isGuestMode = false,
                 isPlaying = false, localSaveBusy = false, statusBanner = null,
-                redoStack = emptyList(), copiedFrameStrokes = emptyList())
+                redoStack = emptyList(), copiedFrameStrokes = emptyList(), hasUnsavedChanges = false)
             writeText(projectFile(id), gson.toJson(SavedProject(updatedAt = System.currentTimeMillis(), workspace = saved)))
             revision.value += 1
             id
@@ -112,7 +117,7 @@ class StudioRepository(context: Context) {
             check(root["schemaVersion"].asInt == 1) { "Unsupported local project version." }
             val saved = gson.fromJson(root, SavedProject::class.java)
             check(saved.workspace.layers.isNotEmpty()) { "Saved project has no layers." }
-            saved.workspace.copy(projectId = id, isPlaying = false, localSaveBusy = false)
+            validate(saved.workspace).copy(projectId = id, isPlaying = false, localSaveBusy = false, hasUnsavedChanges = false)
         }
     }
 
@@ -148,6 +153,101 @@ class StudioRepository(context: Context) {
             check(!projectFile(projectId).exists()) { "Could not delete local project." }
             revision.value += 1
         }
+    }
+
+    private val recoveryDirectory = File(context.applicationContext.filesDir, "studio-recovery").apply { mkdirs() }
+
+    private fun validate(state: WorkspaceUiState): WorkspaceUiState {
+        require(state.resolutionPreset != com.example.model.ResolutionPreset.DCI_8K) { "8K scenes are not supported in this development build." }
+        require(state.layers.size in 1..100 && state.frameCount in 1..600 && state.fps in 1..60) { "Project exceeds supported scene limits." }
+        require(state.strokes.size <= 100000 && state.strokes.sumOf { it.points.size.toLong() } <= 2_000_000) { "Drawing exceeds import limits." }
+        require(state.layers.map { it.id }.distinct().size == state.layers.size) { "Duplicate layer IDs." }
+        require(state.strokes.all { stroke -> stroke.frameIndex in 0 until state.frameCount && stroke.baseWidth.isFinite() && stroke.points.all { it.x.isFinite() && it.y.isFinite() && it.pressure.isFinite() } }) { "Invalid drawing data." }
+        require((state.videoFrames.values + state.importedImages.values).sumOf { it.width.toLong() * it.height } <= 32_000_000L) { "Scene media exceeds 32 megapixels. Use a shorter reference clip." }
+        val key = (state.documentKey as String?)?.takeIf { it.matches(Regex("[a-zA-Z0-9_-]{1,128}")) } ?: UUID.randomUUID().toString()
+        return state.copy(documentKey = key, currentFrame = state.currentFrame.coerceIn(0, state.frameCount - 1), localSaveBusy = false, sceneChanging = false, isPlaying = false)
+    }
+
+    suspend fun saveRecovery(state: WorkspaceUiState) = withContext(Dispatchers.IO) {
+        // Do not create a recovery for a completely untouched blank scene.
+        if (state.documentRevision == 0L && state.strokes.isEmpty() && state.importedImages.isEmpty()) return@withContext
+        mutex.withLock {
+            require(state.documentKey.matches(Regex("[a-zA-Z0-9_-]{1,128}")))
+            writeText(File(recoveryDirectory, state.documentKey + ".json"), gson.toJson(SavedProject(updatedAt = System.currentTimeMillis(), workspace = state.copy(isPlaying = false, sceneChanging = false, localSaveBusy = false, redoStack = emptyList()))))
+            revision.value++
+        }
+    }
+
+    fun observeRecoveries(): Flow<List<ProjectDocument>> = revision.map {
+        mutex.withLock {
+            recoveryDirectory.listFiles().orEmpty().filter { it.name.endsWith(".json") }.mapNotNull { file ->
+                // A damaged recovery must not hide every other scene.
+                runCatching { val root = JsonParser.parseString(readText(file)).asJsonObject
+                    val w = root["workspace"].asJsonObject
+                    ProjectDocument(id = file.name.removeSuffix(".json"), title = w["projectTitle"].asString,
+                        frameCount = w["frameCount"].asLong, updatedAt = root["updatedAt"].asLong)
+                }.getOrNull()
+            }.sortedByDescending { it.updatedAt }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun loadRecovery(id: String): WorkspaceUiState = withContext(Dispatchers.IO) {
+        require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}")))
+        mutex.withLock { validate(gson.fromJson(readText(File(recoveryDirectory, "$id.json")), SavedProject::class.java).workspace) }
+    }
+
+    suspend fun writeBackup(context: Context, state: WorkspaceUiState): File = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val folder = File(context.filesDir, "exports").apply { mkdirs() }
+            val file = File(folder, "kk-studio-${System.currentTimeMillis()}.kkstudio")
+            try {
+                java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+                    zip.putNextEntry(java.util.zip.ZipEntry("project.json"))
+                    zip.write(gson.toJson(SavedProject(updatedAt = System.currentTimeMillis(), workspace = state.copy(isPlaying = false, sceneChanging = false, redoStack = emptyList(), localSaveBusy = false))).toByteArray(Charsets.UTF_8)); zip.closeEntry()
+                    zip.putNextEntry(java.util.zip.ZipEntry("notes.json"))
+                    zip.write(gson.toJson(state.projectId?.let { readNotes(it) } ?: emptyList<FrameComment>()).toByteArray(Charsets.UTF_8)); zip.closeEntry()
+                }
+                file
+            } catch (e: Exception) { file.delete(); throw e }
+        }
+    }
+
+    suspend fun readBackup(context: Context, uri: android.net.Uri): WorkspaceUiState = withContext(Dispatchers.IO) {
+        var project: String? = null
+        var notes: String? = null
+        var total = 0L
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            java.util.zip.ZipInputStream(stream).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    require(entry.name in listOf("project.json", "notes.json")) { "Not a kk studio backup." }
+                    val buffer = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    while (true) {
+                        val n = zip.read(chunk); if (n < 0) break
+                        total += n; require(total <= 64_000_000L) { "Backup exceeds 64 MB uncompressed limit." }; buffer.write(chunk, 0, n)
+                    }
+                    val text = buffer.toString("UTF-8")
+                    if (entry.name == "project.json") { require(project == null); project = text }
+                    else { require(notes == null); notes = text }
+                    zip.closeEntry()
+                }
+            }
+        } ?: error("Cannot open backup.")
+        val root = JsonParser.parseString(requireNotNull(project) { "Project data missing." }).asJsonObject
+        require(root["schemaVersion"].asInt == 1) { "Unsupported backup version." }
+        val saved = gson.fromJson(root, SavedProject::class.java)
+        val key = UUID.randomUUID().toString()
+        val imported = validate(saved.workspace).copy(projectId = key, documentKey = key, hasUnsavedChanges = true)
+        val importedNotes: List<FrameComment> = notes?.let { gson.fromJson(it, commentListType) } ?: emptyList()
+        require(importedNotes.size <= 10000 && importedNotes.all { it.body.length <= 280 }) { "Invalid notes." }
+        mutex.withLock {
+            // Imported projects always get a new ID. Existing files are never replaced.
+            writeText(projectFile(key), gson.toJson(SavedProject(updatedAt = System.currentTimeMillis(), workspace = imported)))
+            writeText(projectFile(key, ".notes.json"), gson.toJson(importedNotes.map { it.copy(projectId = key) }))
+            revision.value++
+        }
+        imported
     }
 
     private suspend fun localResult(block: suspend () -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
