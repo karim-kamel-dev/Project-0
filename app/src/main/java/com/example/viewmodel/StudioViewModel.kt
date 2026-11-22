@@ -212,6 +212,11 @@ class StudioViewModel(
         val before = _workspace.value
         if (before.sceneChanging) return
         val after = transform(before)
+        val limitError = com.example.engine.SceneLimits.error(after)
+        if (limitError != null) {
+            _workspace.update { it.copy(statusBanner = "Edit cancelled: $limitError") }
+            return
+        }
         if (after == before) return
         val moving = coalesce
         val now = android.os.SystemClock.elapsedRealtime()
@@ -400,7 +405,7 @@ class StudioViewModel(
             editDocument { it.copy(statusBanner = "Layer '${layer.name}' is locked.") }
             return
         }
-        if (layer.type == LayerType.AUDIO || layer.type == LayerType.ADJUSTMENT || layer.type == LayerType.GROUP) {
+        if (layer.type !in listOf(LayerType.RASTER, LayerType.VECTOR)) {
             editDocument { it.copy(statusBanner = "Select a Raster or Vector layer to draw.") }
             return
         }
@@ -713,43 +718,42 @@ class StudioViewModel(
         }
     }
 
+    internal fun acceptVideoFrames(frames: Map<Int, Bitmap>) {
+        editDocument { state ->
+            val updatedLayers = if (state.layers.any { it.type == LayerType.VIDEO }) state.layers else
+                state.layers + StudioLayer("layer_video", "Video Reference", LayerType.VIDEO, colorTagArgb = 0xFFD97706)
+            state.copy(videoFrames = frames, layers = updatedLayers,
+                statusBanner = "Imported ${frames.size} sampled reference frames. This is not an FPS-matched video timeline.")
+        }
+    }
+
+    internal fun acceptImage(targetId: String, bitmap: Bitmap) {
+        if (_workspace.value.layers.none { it.id == targetId && it.type in listOf(LayerType.RASTER, LayerType.VECTOR) }) {
+            _workspace.update { it.copy(statusBanner = "Choose a drawing layer for this image.") }; return
+        }
+        editDocument { it.copy(importedImages = it.importedImages + (targetId to bitmap), statusBanner = "Imported reference image.") }
+    }
+
     fun importVideoUri(context: Context, uri: Uri) {
+        val generation = sceneGeneration
+        val count = _workspace.value.frameCount.coerceAtMost(com.example.engine.SceneLimits.VIDEO_REFERENCE_FRAMES)
         viewModelScope.launch {
-            editDocument { it.copy(statusBanner = "Extracting video frames for rotoscoping...") }
-            val result = StudioEngine.extractVideoFrames(context, uri, _workspace.value.frameCount)
-            result.onSuccess { frames ->
-                editDocument { state ->
-                    val hasVideoLayer = state.layers.any { it.type == LayerType.VIDEO }
-                    val updatedLayers = if (hasVideoLayer) state.layers else {
-                        state.layers + StudioLayer("layer_video", "Rotoscope Video Track", LayerType.VIDEO, colorTagArgb = 0xFFD97706)
-                    }
-                    state.copy(
-                        videoFrames = frames,
-                        layers = updatedLayers,
-                        statusBanner = "Imported ${frames.size} video frames onto Video Track."
-                    )
-                }
-            }.onFailure { err ->
-                editDocument { it.copy(statusBanner = "Video import failed: ${err.localizedMessage}") }
-            }
+            _workspace.update { it.copy(statusBanner = "Sampling up to 24 video-reference frames…") }
+            val result = StudioEngine.extractVideoFrames(context, uri, count)
+            if (generation != sceneGeneration || _workspace.value.sceneChanging) return@launch
+            result.onSuccess { frames -> acceptVideoFrames(frames) }
+                .onFailure { err -> _workspace.update { it.copy(statusBanner = "Video import failed: ${err.localizedMessage}") } }
         }
     }
 
     fun importImageUri(context: Context, uri: Uri) {
+        val generation = sceneGeneration
+        val target = _workspace.value.selectedLayerId
         viewModelScope.launch {
             val result = StudioEngine.decodeImageUri(context, uri)
-            result.onSuccess { bmp ->
-                editDocument { state ->
-                    val targetId = state.selectedLayerId
-                    val updatedMap = state.importedImages.toMutableMap().apply { put(targetId, bmp) }
-                    state.copy(
-                        importedImages = updatedMap,
-                        statusBanner = "Imported reference image onto active layer."
-                    )
-                }
-            }.onFailure { err ->
-                editDocument { it.copy(statusBanner = "Image import failed: ${err.localizedMessage}") }
-            }
+            if (generation != sceneGeneration || _workspace.value.sceneChanging) return@launch
+            result.onSuccess { bmp -> acceptImage(target, bmp) }
+                .onFailure { err -> _workspace.update { it.copy(statusBanner = "Image import failed: ${err.localizedMessage}") } }
         }
     }
 
