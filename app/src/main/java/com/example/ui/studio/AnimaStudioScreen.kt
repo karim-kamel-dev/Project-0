@@ -84,7 +84,7 @@ fun AnimaStudioScreen(
     var showLocalDialog by remember { mutableStateOf(false) }
     var showBlueprintDialog by remember { mutableStateOf(false) }
     var showSketchpadDialog by remember { mutableStateOf(false) }
-    var showLayerSidePanel by remember { mutableStateOf(true) }
+    var showLayerSidePanel by remember { mutableStateOf(false) }
     var compactInspectorExpanded by remember { mutableStateOf(false) }
     val canvasViewModel: CanvasViewModel = viewModel()
 
@@ -181,6 +181,8 @@ fun AnimaStudioScreen(
             onSignOut = onSignOut
         )
 
+        DevelopmentTools(viewModel) { showExportDialog = true }
+
         // 2. Quick Utility Strip (Undo/Redo, Import Video, Layers Side Panel, Local Projects, Export)
         Row(
             modifier = Modifier
@@ -195,9 +197,6 @@ fun AnimaStudioScreen(
             QuickChip(Icons.AutoMirrored.Filled.Redo, "Redo", "redo_btn") { viewModel.redoStroke() }
             QuickChip(Icons.Filled.VideoFile, "Import Video", "import_video_btn") {
                 videoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-            }
-            QuickChip(Icons.Filled.Brush, "Cel Pad", "sketchpad_modal_btn") {
-                showSketchpadDialog = true
             }
             QuickChip(
                 icon = Icons.Filled.Layers,
@@ -286,7 +285,7 @@ fun AnimaStudioScreen(
                         state = state,
                         aiState = aiState,
                         onStrokeCompleted = { viewModel.addStroke(it) },
-                        onFillFrame = { viewModel.fillCurrentFrame() },
+                        onFillFrame = { x, y -> viewModel.fillCurrentFrame(x, y) },
                         onSelectOffset = { dx, dy -> viewModel.offsetActiveLayer(dx, dy) },
                         onPlaceTrackingPin = { nx, ny -> viewModel.placeTrackingPin(nx, ny) },
                         onPickColor = { argb -> viewModel.selectColor(argb) },
@@ -385,7 +384,7 @@ fun AnimaStudioScreen(
                                 state = state,
                                 aiState = aiState,
                                 onStrokeCompleted = { viewModel.addStroke(it) },
-                                onFillFrame = { viewModel.fillCurrentFrame() },
+                                onFillFrame = { x, y -> viewModel.fillCurrentFrame(x, y) },
                                 onSelectOffset = { dx, dy -> viewModel.offsetActiveLayer(dx, dy) },
                                 onPlaceTrackingPin = { nx, ny -> viewModel.placeTrackingPin(nx, ny) },
                                 onPickColor = { argb -> viewModel.selectColor(argb) },
@@ -452,7 +451,7 @@ fun AnimaStudioScreen(
                 onDuplicateFrame = { viewModel.duplicateCurrentFrame() },
                 onDeleteFrame = { viewModel.deleteCurrentFrame() },
                 onCycleFps = {
-                    val rates = listOf(12, 24, 30, 60, 120)
+                    val rates = listOf(12, 24, 30, 60)
                     val next = rates[(rates.indexOf(state.fps) + 1) % rates.size]
                     viewModel.setFps(next)
                 },
