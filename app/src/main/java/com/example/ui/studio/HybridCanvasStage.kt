@@ -6,7 +6,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,7 +28,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.Composable
@@ -97,43 +103,16 @@ fun HybridCanvasStage(
 ) {
     val activeDraftPoints = remember { mutableStateListOf<StrokePoint>() }
 
+    val latestState by rememberUpdatedState(state)
     val draft = activeDraftPoints.toList()
     val activeLayer = state.layers.firstOrNull { it.id == state.selectedLayerId }
     val offset = activeLayer?.let { com.example.engine.SceneRenderer.layerOffset(it, state.currentFrame, state.anchors) } ?: (0f to 0f)
     val localDraft = draft.map { it.copy(x = it.x - offset.first, y = it.y - offset.second) }
-    val previewStrokes = if (draft.isEmpty()) state.strokes else state.strokes + CanvasStroke(
+    val liveStroke = if (draft.isEmpty() || activeLayer == null || activeLayer.lockPixels || activeLayer.type !in listOf(LayerType.RASTER,LayerType.VECTOR) || (activeLayer.lockAlpha && state.activeTool == StudioTool.ERASER)) null else CanvasStroke(
         "live-draft", state.selectedLayerId, state.currentFrame, state.activeTool == StudioTool.VECTOR_PEN,
         state.activeTool == StudioTool.ERASER, state.toolOptions.activeColorArgb, state.toolOptions.strokeWidth,
-        state.toolOptions.opacity, state.toolOptions.feathering, state.toolOptions.blendMode, localDraft, alphaLocked = activeLayer?.lockAlpha == true)
-    val key = listOf(state.currentFrame, state.layers, previewStrokes, state.videoFrames, state.importedImages,
-        state.anchors, state.grading, state.fxStack, state.resolutionPreset, state.showCheckerboard, state.onionSkin, state.isPlaying)
-    val preview by produceState<android.graphics.Bitmap?>(null, key) {
-        value = withContext(Dispatchers.Default) {
-            val w = 960
-            val h = (w.toLong() * state.resolutionPreset.heightPx / state.resolutionPreset.widthPx).toInt()
-            val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-            val canvas = android.graphics.Canvas(bitmap)
-            if (!state.showCheckerboard) canvas.drawColor(android.graphics.Color.WHITE)
-            fun render(frame: Int, strokes: List<CanvasStroke>) = StudioEngine.renderFrameToBitmap(
-                w, h, frame, state.layers, strokes, state.videoFrames, state.importedImages, state.grading,
-                state.fxStack, state.anchors, true)
-            if (state.onionSkin.enabled && !state.isPlaying) {
-                val frames = ((state.currentFrame - state.onionSkin.prevFrames)..(state.currentFrame + state.onionSkin.nextFrames)).filter { it in 0 until state.frameCount && it != state.currentFrame }
-                frames.forEach { f ->
-                    // Onion skin is drawing-only and respects layer visibility and erasure.
-                    val skin = StudioEngine.renderFrameToBitmap(w, h, f, state.layers.filter { it.type == LayerType.RASTER || it.type == LayerType.VECTOR || it.type == LayerType.GROUP }, state.strokes, emptyMap(), emptyMap(), ColorGradingSettings(), emptyList(), state.anchors, true)
-                    val paint = android.graphics.Paint().apply {
-                        alpha = (255 * state.onionSkin.opacity / kotlin.math.abs(state.currentFrame - f)).toInt()
-                        colorFilter = android.graphics.PorterDuffColorFilter(if (f < state.currentFrame) 0xFFDC2626.toInt() else 0xFF2563EB.toInt(), android.graphics.PorterDuff.Mode.SRC_IN)
-                    }
-                    canvas.drawBitmap(skin, 0f, 0f, paint); skin.recycle()
-                }
-            }
-            val current = render(state.currentFrame, previewStrokes)
-            canvas.drawBitmap(current, 0f, 0f, null); current.recycle()
-            bitmap
-        }
-    }
+        state.toolOptions.opacity, state.toolOptions.feathering, state.toolOptions.blendMode, localDraft, alphaLocked = activeLayer.lockAlpha)
+    val previewCache = remember(state.documentKey) { com.example.engine.InteractivePreviewCache() }
 
     Box(
         modifier = modifier
@@ -182,97 +161,71 @@ fun HybridCanvasStage(
                         }
                     }
 
-                    preview?.let { bitmap ->
-                        Image(bitmap.asImageBitmap(), "Shared scene preview", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
-                    }
-
                     // 3. Interactive Hybrid Vector + Raster + Onion Skin + FX Canvas
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(state.activeTool, state.currentFrame, state.selectedLayerId) {
-                                detectTapGestures { offset ->
-                                    if (state.isPlaying) return@detectTapGestures
-                                    val nx = (offset.x / size.width).coerceIn(0f, 1f)
-                                    val ny = (offset.y / size.height).coerceIn(0f, 1f)
-                                    when (state.activeTool) {
-                                        StudioTool.FILL -> onFillFrame(nx, ny)
-                                        StudioTool.TRACKER_PIN -> onPlaceTrackingPin(nx, ny)
-                                        StudioTool.ROTOSCOPE_WAND -> onRunQuickRotoscope()
-                                        StudioTool.EYEDROPPER -> {
-                                            val hit = state.strokes.lastOrNull {
-                                                it.frameIndex == state.currentFrame &&
-                                                    it.points.any { p ->
-                                                        kotlin.math.abs(p.x - nx) < 0.06f && kotlin.math.abs(p.y - ny) < 0.06f
-                                                    }
-                                            }
-                                            if (hit != null) onPickColor(hit.colorArgb)
-                                        }
-                                        StudioTool.RASTER_BRUSH, StudioTool.VECTOR_PEN, StudioTool.ERASER -> onStrokeCompleted(listOf(StrokePoint(nx, ny, 1f)))
-                                        else -> Unit
-                                    }
-                                }
-                            }
-                            .pointerInput(
-                                state.activeTool,
-                                state.currentFrame,
-                                state.selectedLayerId,
-                                state.toolOptions
-                            ) {
-                                detectDragGestures(
-                                    onDragStart = { startOffset ->
+                            .semantics { contentDescription = "Shared scene preview" }
+                            .pointerInput(state.activeTool, state.currentFrame, state.selectedLayerId, state.toolOptions, state.isPlaying) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val input = latestState
+                                    if (input.isPlaying) return@awaitEachGesture
+                                    val drawing = input.activeTool in listOf(StudioTool.RASTER_BRUSH,StudioTool.VECTOR_PEN,StudioTool.ERASER)
+                                    fun point(position: Offset, pressure: Float) = StrokePoint((position.x/size.width).coerceIn(0f,1f),(position.y/size.height).coerceIn(0f,1f),applyPressureCurve((if (pressure > 0f) pressure else 1f).coerceIn(.1f,1f),input.toolOptions.pressureCurve))
+                                    if (drawing) {
+                                        val layer = input.layers.firstOrNull { it.id == input.selectedLayerId }
+                                        if (layer == null || layer.lockPixels || layer.type !in listOf(LayerType.RASTER,LayerType.VECTOR) || (layer.lockAlpha && input.activeTool == StudioTool.ERASER)) return@awaitEachGesture
+                                        down.consume()
                                         activeDraftPoints.clear()
-                                        if (state.activeTool == StudioTool.RASTER_BRUSH ||
-                                            state.activeTool == StudioTool.VECTOR_PEN ||
-                                            state.activeTool == StudioTool.ERASER
-                                        ) {
-                                            val nx = (startOffset.x / size.width).coerceIn(0f, 1f)
-                                            val ny = (startOffset.y / size.height).coerceIn(0f, 1f)
-                                            activeDraftPoints.add(StrokePoint(nx, ny, 0.85f))
-                                        }
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        when (state.activeTool) {
-                                            StudioTool.SELECT -> {
-                                                onSelectOffset(
-                                                    dragAmount.x / size.width,
-                                                    dragAmount.y / size.height
-                                                )
-                                            }
-                                            StudioTool.RASTER_BRUSH,
-                                            StudioTool.VECTOR_PEN,
-                                            StudioTool.ERASER -> {
-                                                val nx = (change.position.x / size.width).coerceIn(0f, 1f)
-                                                val ny = (change.position.y / size.height).coerceIn(0f, 1f)
-                                                val rawPressure = if (change.pressure > 0f && change.pressure <= 1f) {
-                                                    change.pressure
+                                        activeDraftPoints.add(point(down.position,down.pressure))
+                                        try {
+                                            while (true) {
+                                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                                if (change.isConsumed) break
+                                                change.consume()
+                                                val raw = point(change.position,change.pressure)
+                                                val last = activeDraftPoints.last()
+                                                if (change.pressed) {
+                                                    if (raw.x != last.x || raw.y != last.y) {
+                                                        val factor = (1f-input.toolOptions.smoothing*.65f).coerceIn(.25f,1f)
+                                                        activeDraftPoints.add(raw.copy(x=last.x+(raw.x-last.x)*factor,y=last.y+(raw.y-last.y)*factor))
+                                                    }
                                                 } else {
-                                                    // Velocity-responsive dynamic pressure simulation
-                                                    1f
+                                                    // Preserve the real endpoint. Smoothing must not leave a closed outline open.
+                                                    if (raw.x != last.x || raw.y != last.y) activeDraftPoints.add(raw.copy(pressure=last.pressure))
+                                                    onStrokeCompleted(activeDraftPoints.toList())
+                                                    break
                                                 }
-                                                val curvedPressure = applyPressureCurve(rawPressure, state.toolOptions.pressureCurve)
-                                                val last = activeDraftPoints.lastOrNull()
-                                                val factor = (1f - state.toolOptions.smoothing * .65f).coerceIn(.25f, 1f)
-                                                activeDraftPoints.add(StrokePoint(if (last == null) nx else last.x + (nx - last.x) * factor, if (last == null) ny else last.y + (ny - last.y) * factor, curvedPressure))
                                             }
+                                        } finally { activeDraftPoints.clear() }
+                                    } else if (input.activeTool == StudioTool.SELECT) {
+                                        down.consume()
+                                        while (true) {
+                                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!change.pressed || change.isConsumed) break
+                                            val delta=change.position-change.previousPosition
+                                            change.consume();onSelectOffset(delta.x/size.width,delta.y/size.height)
+                                        }
+                                    } else {
+                                        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                                        if ((up.position-down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
+                                        up.consume()
+                                        val p=point(up.position,1f)
+                                        when(input.activeTool) {
+                                            StudioTool.FILL -> onFillFrame(p.x,p.y)
+                                            StudioTool.TRACKER_PIN -> onPlaceTrackingPin(p.x,p.y)
+                                            StudioTool.ROTOSCOPE_WAND -> onRunQuickRotoscope()
+                                            StudioTool.EYEDROPPER -> latestState.strokes.lastOrNull { it.frameIndex == input.currentFrame && it.points.any { q -> kotlin.math.abs(q.x-p.x)<.06f && kotlin.math.abs(q.y-p.y)<.06f } }?.let { onPickColor(it.colorArgb) }
                                             else -> Unit
                                         }
-                                    },
-                                    onDragEnd = {
-                                        if (activeDraftPoints.isNotEmpty()) {
-                                            onStrokeCompleted(activeDraftPoints.toList())
-                                            activeDraftPoints.clear()
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        activeDraftPoints.clear()
                                     }
-                                )
+                                }
                             }
                     ) {
                         val w = size.width
                         val h = size.height
+                        drawIntoCanvas { canvas -> previewCache.draw(canvas.nativeCanvas,w.toInt(),h.toInt(),state,liveStroke) }
 
                         // Pixel/Perspective Grid
                         if (state.showGrid) {
