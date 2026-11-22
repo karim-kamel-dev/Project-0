@@ -225,7 +225,7 @@ object StudioEngine {
         return bitmap
     }
 
-    private fun applyFxToCanvas(
+    fun applyFxToCanvas(
         canvas: Canvas,
         width: Int,
         height: Int,
