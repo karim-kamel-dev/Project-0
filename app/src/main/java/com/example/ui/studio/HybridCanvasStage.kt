@@ -26,6 +26,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -52,6 +55,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.engine.StudioEngine
 import com.example.model.AiTaskState
+import com.example.model.ColorGradingSettings
 import com.example.model.CanvasStroke
 import com.example.model.FxType
 import com.example.model.LayerType
@@ -78,7 +82,7 @@ fun HybridCanvasStage(
     state: WorkspaceUiState,
     aiState: AiTaskState,
     onStrokeCompleted: (List<StrokePoint>) -> Unit,
-    onFillFrame: () -> Unit,
+    onFillFrame: (Float, Float) -> Unit,
     onSelectOffset: (Float, Float) -> Unit,
     onPlaceTrackingPin: (Float, Float) -> Unit,
     onPickColor: (Long) -> Unit,
@@ -93,14 +97,41 @@ fun HybridCanvasStage(
 ) {
     val activeDraftPoints = remember { mutableStateListOf<StrokePoint>() }
 
-    val hasAdjustment = remember(state.layers) {
-        state.layers.any { it.type == LayerType.ADJUSTMENT && it.visible }
-    }
-    val gradingFilter = remember(state.grading, hasAdjustment) {
-        if (!hasAdjustment) null
-        else {
-            val androidMatrix = StudioEngine.buildGradingColorMatrix(state.grading)
-            ColorFilter.colorMatrix(ColorMatrix(androidMatrix.array))
+    val draft = activeDraftPoints.toList()
+    val activeLayer = state.layers.firstOrNull { it.id == state.selectedLayerId }
+    val offset = activeLayer?.let { com.example.engine.SceneRenderer.layerOffset(it, state.currentFrame, state.anchors) } ?: (0f to 0f)
+    val localDraft = draft.map { it.copy(x = it.x - offset.first, y = it.y - offset.second) }
+    val previewStrokes = if (draft.isEmpty()) state.strokes else state.strokes + CanvasStroke(
+        "live-draft", state.selectedLayerId, state.currentFrame, state.activeTool == StudioTool.VECTOR_PEN,
+        state.activeTool == StudioTool.ERASER, state.toolOptions.activeColorArgb, state.toolOptions.strokeWidth,
+        state.toolOptions.opacity, state.toolOptions.feathering, state.toolOptions.blendMode, localDraft, alphaLocked = activeLayer?.lockAlpha == true)
+    val key = listOf(state.currentFrame, state.layers, previewStrokes, state.videoFrames, state.importedImages,
+        state.anchors, state.grading, state.fxStack, state.resolutionPreset, state.showCheckerboard, state.onionSkin, state.isPlaying)
+    val preview by produceState<android.graphics.Bitmap?>(null, key) {
+        value = withContext(Dispatchers.Default) {
+            val w = 960
+            val h = (w.toLong() * state.resolutionPreset.heightPx / state.resolutionPreset.widthPx).toInt()
+            val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
+            if (!state.showCheckerboard) canvas.drawColor(android.graphics.Color.WHITE)
+            fun render(frame: Int, strokes: List<CanvasStroke>) = StudioEngine.renderFrameToBitmap(
+                w, h, frame, state.layers, strokes, state.videoFrames, state.importedImages, state.grading,
+                state.fxStack, state.anchors, true)
+            if (state.onionSkin.enabled && !state.isPlaying) {
+                val frames = ((state.currentFrame - state.onionSkin.prevFrames)..(state.currentFrame + state.onionSkin.nextFrames)).filter { it in 0 until state.frameCount && it != state.currentFrame }
+                frames.forEach { f ->
+                    // Onion skin is drawing-only and respects layer visibility and erasure.
+                    val skin = StudioEngine.renderFrameToBitmap(w, h, f, state.layers.filter { it.type == LayerType.RASTER || it.type == LayerType.VECTOR || it.type == LayerType.GROUP }, state.strokes, emptyMap(), emptyMap(), ColorGradingSettings(), emptyList(), state.anchors, true)
+                    val paint = android.graphics.Paint().apply {
+                        alpha = (255 * state.onionSkin.opacity / kotlin.math.abs(state.currentFrame - f)).toInt()
+                        colorFilter = android.graphics.PorterDuffColorFilter(if (f < state.currentFrame) 0xFFDC2626.toInt() else 0xFF2563EB.toInt(), android.graphics.PorterDuff.Mode.SRC_IN)
+                    }
+                    canvas.drawBitmap(skin, 0f, 0f, paint); skin.recycle()
+                }
+            }
+            val current = render(state.currentFrame, previewStrokes)
+            canvas.drawBitmap(current, 0f, 0f, null); current.recycle()
+            bitmap
         }
     }
 
@@ -151,49 +182,8 @@ fun HybridCanvasStage(
                         }
                     }
 
-                    // 2. Render Video Track & Imported Layer Images bottom-to-top
-                    for (layer in state.layers.reversed()) {
-                        if (!layer.visible) continue
-                        val pinned = state.anchors.firstOrNull { it.pinnedLayerId == layer.id }
-                        val anchorPos = pinned?.framePositions?.get(state.currentFrame)
-                        val basePos = pinned?.framePositions?.get(0)
-                        val trackDx = if (anchorPos != null && basePos != null) anchorPos.first - basePos.first else 0f
-                        val trackDy = if (anchorPos != null && basePos != null) anchorPos.second - basePos.second else 0f
-
-                        when (layer.type) {
-                            LayerType.VIDEO -> {
-                                val bmp = state.videoFrames[state.currentFrame] ?: state.videoFrames.values.firstOrNull()
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "Video frame ${state.currentFrame + 1}",
-                                        contentScale = ContentScale.FillBounds,
-                                        alpha = layer.opacity,
-                                        colorFilter = gradingFilter,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                            }
-                            LayerType.RASTER, LayerType.VECTOR -> {
-                                val layerBmp = state.importedImages[layer.id]
-                                if (layerBmp != null) {
-                                    Image(
-                                        bitmap = layerBmp.asImageBitmap(),
-                                        contentDescription = layer.name,
-                                        contentScale = ContentScale.FillBounds,
-                                        alpha = layer.opacity,
-                                        colorFilter = gradingFilter,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer(
-                                                translationX = (layer.offsetX + trackDx) * 400f,
-                                                translationY = (layer.offsetY + trackDy) * 400f
-                                            )
-                                    )
-                                }
-                            }
-                            else -> Unit
-                        }
+                    preview?.let { bitmap ->
+                        Image(bitmap.asImageBitmap(), "Shared scene preview", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
                     }
 
                     // 3. Interactive Hybrid Vector + Raster + Onion Skin + FX Canvas
@@ -202,10 +192,11 @@ fun HybridCanvasStage(
                             .fillMaxSize()
                             .pointerInput(state.activeTool, state.currentFrame, state.selectedLayerId) {
                                 detectTapGestures { offset ->
+                                    if (state.isPlaying) return@detectTapGestures
                                     val nx = (offset.x / size.width).coerceIn(0f, 1f)
                                     val ny = (offset.y / size.height).coerceIn(0f, 1f)
                                     when (state.activeTool) {
-                                        StudioTool.FILL -> onFillFrame()
+                                        StudioTool.FILL -> onFillFrame(nx, ny)
                                         StudioTool.TRACKER_PIN -> onPlaceTrackingPin(nx, ny)
                                         StudioTool.ROTOSCOPE_WAND -> onRunQuickRotoscope()
                                         StudioTool.EYEDROPPER -> {
@@ -217,6 +208,7 @@ fun HybridCanvasStage(
                                             }
                                             if (hit != null) onPickColor(hit.colorArgb)
                                         }
+                                        StudioTool.RASTER_BRUSH, StudioTool.VECTOR_PEN, StudioTool.ERASER -> onStrokeCompleted(listOf(StrokePoint(nx, ny, 1f)))
                                         else -> Unit
                                     }
                                 }
@@ -257,11 +249,12 @@ fun HybridCanvasStage(
                                                     change.pressure
                                                 } else {
                                                     // Velocity-responsive dynamic pressure simulation
-                                                    val dist = kotlin.math.hypot(dragAmount.x, dragAmount.y)
-                                                    (1.05f - (dist / 55f)).coerceIn(0.35f, 1f)
+                                                    1f
                                                 }
                                                 val curvedPressure = applyPressureCurve(rawPressure, state.toolOptions.pressureCurve)
-                                                activeDraftPoints.add(StrokePoint(nx, ny, curvedPressure))
+                                                val last = activeDraftPoints.lastOrNull()
+                                                val factor = (1f - state.toolOptions.smoothing * .65f).coerceIn(.25f, 1f)
+                                                activeDraftPoints.add(StrokePoint(if (last == null) nx else last.x + (nx - last.x) * factor, if (last == null) ny else last.y + (ny - last.y) * factor, curvedPressure))
                                             }
                                             else -> Unit
                                         }
@@ -293,112 +286,6 @@ fun HybridCanvasStage(
                             while (gy < h) {
                                 drawLine(Color(0x18111318), Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
                                 gy += step
-                            }
-                        }
-
-                        // Onion Skinning (Backward & Forward frames)
-                        if (state.onionSkin.enabled && !state.isPlaying) {
-                            for (back in 1..state.onionSkin.prevFrames) {
-                                val f = state.currentFrame - back
-                                if (f >= 0) {
-                                    val factor = state.onionSkin.opacity / back
-                                    state.strokes.filter { it.frameIndex == f && !it.isEraser }.forEach { s ->
-                                        drawComposeStroke(s, w, h, overrideColor = OnionPrevTint.copy(alpha = factor))
-                                    }
-                                }
-                            }
-                            for (fwd in 1..state.onionSkin.nextFrames) {
-                                val f = state.currentFrame + fwd
-                                if (f < state.frameCount) {
-                                    val factor = state.onionSkin.opacity / fwd
-                                    state.strokes.filter { it.frameIndex == f && !it.isEraser }.forEach { s ->
-                                        drawComposeStroke(s, w, h, overrideColor = OnionNextTint.copy(alpha = factor))
-                                    }
-                                }
-                            }
-                        }
-
-                        // Active Frame Strokes (respecting layer visibility, opacity & tracking offsets)
-                        for (layer in state.layers.reversed()) {
-                            if (!layer.visible || (layer.type != LayerType.RASTER && layer.type != LayerType.VECTOR)) continue
-                            val pinned = state.anchors.firstOrNull { it.pinnedLayerId == layer.id }
-                            val anchorPos = pinned?.framePositions?.get(state.currentFrame)
-                            val basePos = pinned?.framePositions?.get(0)
-                            val trackDx = if (anchorPos != null && basePos != null) (anchorPos.first - basePos.first) * w else 0f
-                            val trackDy = if (anchorPos != null && basePos != null) (anchorPos.second - basePos.second) * h else 0f
-
-                            withTransform({
-                                translate(left = layer.offsetX * w + trackDx, top = layer.offsetY * h + trackDy)
-                            }) {
-                                state.strokes
-                                    .filter { it.layerId == layer.id && it.frameIndex == state.currentFrame }
-                                    .forEach { stroke ->
-                                        drawComposeStroke(stroke, w, h, layerOpacity = layer.opacity)
-                                    }
-                            }
-                        }
-
-                        // Live in-progress stroke
-                        if (activeDraftPoints.isNotEmpty()) {
-                            val draft = CanvasStroke(
-                                id = "draft",
-                                layerId = state.selectedLayerId,
-                                frameIndex = state.currentFrame,
-                                isVector = state.activeTool == StudioTool.VECTOR_PEN,
-                                isEraser = state.activeTool == StudioTool.ERASER,
-                                colorArgb = state.toolOptions.activeColorArgb,
-                                baseWidth = state.toolOptions.strokeWidth,
-                                opacity = state.toolOptions.opacity,
-                                feathering = state.toolOptions.feathering,
-                                points = activeDraftPoints
-                            )
-                            drawComposeStroke(draft, w, h)
-                        }
-
-                        // Stackable Live FX Previews
-                        state.fxStack.filter { it.enabled }.forEach { fx ->
-                            when (fx.type) {
-                                FxType.CHROMATIC_ABERRATION -> {
-                                    val shift = fx.intensity * 10.dp.toPx()
-                                    drawRect(
-                                        color = Color(0x33DC2626),
-                                        topLeft = Offset(shift, shift),
-                                        size = Size(w - shift * 2, h - shift * 2),
-                                        style = Stroke(width = 3.dp.toPx())
-                                    )
-                                    drawRect(
-                                        color = Color(0x330284C7),
-                                        style = Stroke(width = 3.dp.toPx())
-                                    )
-                                }
-                                FxType.LIGHT_LEAK -> {
-                                    drawCircle(
-                                        color = Color(0x44F97316).copy(alpha = fx.intensity * 0.45f),
-                                        radius = w * 0.45f,
-                                        center = Offset(w * 0.15f, h * 0.2f)
-                                    )
-                                }
-                                FxType.GLOW -> {
-                                    drawCircle(
-                                        color = Color.White.copy(alpha = fx.intensity * 0.22f),
-                                        radius = w * (0.25f + fx.radius * 0.35f),
-                                        center = Offset(w * 0.5f, h * 0.5f)
-                                    )
-                                }
-                                FxType.OPTICAL_FLOW_BLUR -> {
-                                    if (state.currentFrame > 0) {
-                                        state.strokes.filter { it.frameIndex == state.currentFrame - 1 && !it.isEraser }.forEach { prev ->
-                                            drawComposeStroke(prev, w, h, overrideColor = Color(prev.colorArgb).copy(alpha = fx.intensity * 0.25f))
-                                        }
-                                    }
-                                }
-                                FxType.FILM_GRAIN -> {
-                                    // Crisp subtle grain border indicator
-                                    drawRect(
-                                        color = Color(0x18111318).copy(alpha = fx.intensity * 0.18f),
-                                        size = size
-                                    )
-                                }
                             }
                         }
 
@@ -501,48 +388,7 @@ fun HybridCanvasStage(
                 }
             }
 
-            // Top-left floating minimalist retro vertical tool palette
-            val mappedFloatingTool = when (state.activeTool) {
-                StudioTool.RASTER_BRUSH, StudioTool.VECTOR_PEN -> FloatingCanvasTool.PENCIL
-                StudioTool.ERASER -> FloatingCanvasTool.ERASER
-                StudioTool.FILL -> FloatingCanvasTool.FILL_BUCKET
-                StudioTool.SELECT -> FloatingCanvasTool.SELECTION
-                else -> null
-            }
-            FloatingToolPalette(
-                selectedTool = mappedFloatingTool,
-                onSelectTool = { tool ->
-                    val studioTool = when (tool) {
-                        FloatingCanvasTool.PENCIL -> StudioTool.RASTER_BRUSH
-                        FloatingCanvasTool.ERASER -> StudioTool.ERASER
-                        FloatingCanvasTool.FILL_BUCKET -> StudioTool.FILL
-                        FloatingCanvasTool.SELECTION -> StudioTool.SELECT
-                    }
-                    onSelectTool(studioTool)
-                },
-                brushSize = state.toolOptions.strokeWidth,
-                brushHardness = (1f - state.toolOptions.feathering).coerceIn(0f, 1f),
-                brushOpacity = state.toolOptions.opacity,
-                activeColorArgb = state.toolOptions.activeColorArgb,
-                savedSwatches = state.savedColorSwatches,
-                onBrushSizeChange = { size ->
-                    onUpdateToolOptions { it.copy(strokeWidth = size.coerceIn(2f, 64f)) }
-                },
-                onBrushHardnessChange = { hardness ->
-                    onUpdateToolOptions { it.copy(feathering = (1f - hardness).coerceIn(0f, 1f)) }
-                },
-                onBrushOpacityChange = { opacity ->
-                    onUpdateToolOptions { it.copy(opacity = opacity.coerceIn(0.05f, 1f)) }
-                },
-                onSelectColor = onPickColor,
-                onSaveCustomSwatch = onSaveCustomColor,
-                onRemoveCustomSwatch = onRemoveCustomColor,
-                containerWidthPx = constraints.maxWidth.toFloat(),
-                containerHeightPx = constraints.maxHeight.toFloat(),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp)
-            )
+
         }
     }
 }
