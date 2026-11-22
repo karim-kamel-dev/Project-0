@@ -6,6 +6,13 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onRoot
 import com.example.ui.studio.AnimaStudioScreen
 import com.example.ui.theme.AnimaStudioTheme
@@ -41,4 +48,22 @@ class MainEditorVisualTest {
             bitmap.recycle()
         }
     }
+    @Test fun phoneScrollsReachOffscreenActionsAndBrushControls() {
+        val vm = StudioViewModel(null, "local")
+        rule.setContent { AnimaStudioTheme { AnimaStudioScreen(vm) {} } }
+        rule.onNodeWithTag("development_actions_scroll").performTouchInput { swipeLeft() }
+        rule.onNodeWithText("Import .kkstudio").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Backup project").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("brush_options_scroll").performTouchInput { swipeLeft() }
+        rule.onNodeWithText("Curve: S-Curve").performScrollTo().assertIsDisplayed().performClick()
+        org.junit.Assert.assertEquals(com.example.model.PressureCurve.LINEAR, vm.workspace.value.toolOptions.pressureCurve)
+        rule.onNodeWithTag("playback_control_bar").performTouchInput { swipeLeft() }
+        rule.onNodeWithTag("playback_frame_readout").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("utility_actions_scroll").performTouchInput { swipeLeft() }
+        rule.onNodeWithTag("local_projects_btn").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("export_modal_btn").performScrollTo().assertIsDisplayed().performClick()
+        rule.onNodeWithTag("export_settings_dialog").assertIsDisplayed()
+        rule.onNodeWithTag("start_export_button").assertIsDisplayed()
+    }
+
 }
