@@ -195,7 +195,7 @@ fun ClassicMenuBar(
                                 ) { openMenu = null; onToggleOnion() }
                             }
                             TopMenu.CANVAS -> {
-                                ResolutionPreset.entries.forEach { preset ->
+                                ResolutionPreset.entries.filter { it != ResolutionPreset.DCI_8K }.forEach { preset ->
                                     MenuRow("Set ${preset.label}", if (state.resolutionPreset == preset) "●" else "") {
                                         openMenu = null
                                         onSetResolution(preset)
@@ -214,7 +214,7 @@ fun ClassicMenuBar(
                                 MenuRow("Reset Canvas Zoom (100%)", "Ctrl+0") { openMenu = null; onResetZoom() }
                             }
                             TopMenu.LAYER -> {
-                                LayerType.entries.forEach { lt ->
+                                LayerType.entries.filter { it != LayerType.AUDIO }.forEach { lt ->
                                     MenuRow("New ${lt.label} Layer", "") { openMenu = null; onAddLayer(lt) }
                                 }
                                 HorizontalDivider(color = StudioBezelGray)
@@ -222,12 +222,12 @@ fun ClassicMenuBar(
                                 MenuRow("Open Layers Inspector", "F7") { openMenu = null; onSelectInspector(InspectorTab.LAYERS) }
                             }
                             TopMenu.FRAME -> {
-                                MenuRow("Insert Keyframe", "F6") { openMenu = null; onInsertFrame() }
+                                MenuRow("Insert Frame Marker", "F6") { openMenu = null; onInsertFrame() }
                                 MenuRow("Duplicate Current Frame", "F5") { openMenu = null; onDuplicateFrame() }
                                 MenuRow("Online AI unavailable", "Shift+F6") { openMenu = null; onAiInBetween() }
                                 MenuRow("Delete Current Frame", "Shift+F5") { openMenu = null; onDeleteFrame() }
                                 HorizontalDivider(color = StudioBezelGray)
-                                listOf(12, 24, 30, 60, 120).forEach { rate ->
+                                listOf(12, 24, 30, 60).forEach { rate ->
                                     MenuRow("Rate: $rate fps", if (state.fps == rate) "●" else "") {
                                         openMenu = null; onSetFps(rate)
                                     }
@@ -237,7 +237,7 @@ fun ClassicMenuBar(
                                 }
                             }
                             TopMenu.EFFECTS -> {
-                                FxType.entries.forEach { fx ->
+                                FxType.entries.filter { it != FxType.OPTICAL_FLOW_BLUR }.forEach { fx ->
                                     MenuRow("Add ${fx.label}", "") {
                                         openMenu = null; onAddFx(fx); onSelectInspector(InspectorTab.FX)
                                     }
