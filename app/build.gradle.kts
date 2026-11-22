@@ -48,7 +48,7 @@ android {
     debug {
       // Install the review build beside the existing app, never over its data.
       applicationIdSuffix = ".animationdev"
-      versionNameSuffix = "-animation-dev"
+      versionNameSuffix = "-animation-dev-core2"
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
