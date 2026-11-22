@@ -6,7 +6,7 @@ import androidx.annotation.Keep
 enum class StudioTool(val label: String, val shortcut: String) {
     SELECT("Select / Transform", "V"),
     RASTER_BRUSH("Raster Brush", "B"),
-    VECTOR_PEN("Vector Pen", "P"),
+    VECTOR_PEN("Smooth Ink", "P"),
     ERASER("Eraser", "E"),
     FILL("Paint Bucket", "G"),
     EYEDROPPER("Eyedropper", "I"),
@@ -16,7 +16,7 @@ enum class StudioTool(val label: String, val shortcut: String) {
 
 enum class LayerType(val label: String) {
     RASTER("Raster"),
-    VECTOR("Vector"),
+    VECTOR("Smooth Ink"),
     VIDEO("Video"),
     AUDIO("Audio"),
     ADJUSTMENT("Adjustment"),
@@ -60,9 +60,9 @@ enum class ExportFormat(
     val extension: String,
     val supportsAlpha: Boolean
 ) {
-    PNG_SEQUENCE("PNG Sequence (Lossless RGBA)", "PNG", "png", true),
-    MP4_H264("MP4 Video (H.264 / H.265)", "MP4", "mp4", false),
-    TRANSPARENT_GIF("Animated GIF Loop", "GIF", "gif", true),
+    PNG_SEQUENCE("PNG Sequence ZIP (RGBA)", "PNG", "png", true),
+    MP4_H264("MP4 Video (H.264, up to 1080p)", "MP4", "mp4", false),
+    TRANSPARENT_GIF("Animated GIF (opaque, up to 720px)", "GIF", "gif", true),
     TIFF_EXR_SEQUENCE("TIFF / OpenEXR 16-bit Sequence", "EXR", "exr", true),
     PRORES_4444("ProRes 4444 Master Spec", "MOV", "mov", true),
     DESKTOP_PROJECT("Desktop Project (AE JSX / ToonBoom)", "JSX", "jsx", true)
@@ -82,11 +82,11 @@ enum class LutPreset(val label: String) {
 }
 
 enum class FxType(val label: String) {
-    GLOW("Optical Glow"),
+    GLOW("Glow Overlay"),
     FILM_GRAIN("35mm Film Grain"),
     LIGHT_LEAK("Anamorphic Light Leak"),
-    CHROMATIC_ABERRATION("Chromatic Aberration"),
-    OPTICAL_FLOW_BLUR("Optical Flow Motion Blur")
+    CHROMATIC_ABERRATION("Color Edge Overlay"),
+    OPTICAL_FLOW_BLUR("Motion Blur (unavailable)")
 }
 
 enum class InspectorTab(val label: String) {
@@ -149,7 +149,10 @@ data class CanvasStroke(
     val opacity: Float,
     val feathering: Float,
     val blendMode: StudioBlendMode = StudioBlendMode.NORMAL,
-    val points: List<StrokePoint>
+    val points: List<StrokePoint>,
+    val fillSeed: StrokePoint? = null,
+    val fillTolerance: Int = 32,
+    val alphaLocked: Boolean = false
 )
 
 data class LayerKeyframeTracks(
