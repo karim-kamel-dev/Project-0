@@ -167,7 +167,7 @@ object StudioEngine {
             retriever.setDataSource(context, uri)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 2000L
-            val safeCount = frameCount.coerceIn(1, 48)
+            val safeCount = frameCount.coerceIn(1, SceneLimits.VIDEO_REFERENCE_FRAMES)
             val frames = mutableMapOf<Int, Bitmap>()
             for (i in 0 until safeCount) {
                 val progress = if (safeCount == 1) 0f else i.toFloat() / (safeCount - 1).toFloat()
