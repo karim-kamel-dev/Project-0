@@ -220,124 +220,9 @@ object StudioEngine {
         anchors: List<TrackedAnchor>,
         transparentBackground: Boolean
     ): Bitmap {
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        if (!transparentBackground) {
-            canvas.drawColor(android.graphics.Color.WHITE)
-        }
-
-        val hasEnabledAdjustment = layers.any { it.type == LayerType.ADJUSTMENT && it.visible }
-        val activeColorMatrix = if (hasEnabledAdjustment) buildGradingColorMatrix(grading) else null
-
-        // Draw layers bottom-to-top
-        for (layer in layers.reversed()) {
-            if (!layer.visible || layer.type == LayerType.GROUP || layer.type == LayerType.ADJUSTMENT || layer.type == LayerType.AUDIO) {
-                continue
-            }
-
-            // Compute object-tracking offset if any anchor pins this layer
-            val pinnedAnchor = anchors.firstOrNull { it.pinnedLayerId == layer.id }
-            val anchorPos = pinnedAnchor?.framePositions?.get(frameIndex)
-            val basePos = pinnedAnchor?.framePositions?.get(0)
-            val trackDx = if (anchorPos != null && basePos != null) (anchorPos.first - basePos.first) * width else 0f
-            val trackDy = if (anchorPos != null && basePos != null) (anchorPos.second - basePos.second) * height else 0f
-
-            val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                alpha = (layer.opacity * 255).toInt().coerceIn(0, 255)
-                if (activeColorMatrix != null) {
-                    colorFilter = ColorMatrixColorFilter(activeColorMatrix)
-                }
-                xfermode = when (layer.blendMode) {
-                    StudioBlendMode.MULTIPLY -> PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
-                    StudioBlendMode.SCREEN -> PorterDuffXfermode(PorterDuff.Mode.SCREEN)
-                    StudioBlendMode.OVERLAY -> PorterDuffXfermode(PorterDuff.Mode.OVERLAY)
-                    StudioBlendMode.ADD -> PorterDuffXfermode(PorterDuff.Mode.ADD)
-                    StudioBlendMode.NORMAL -> null
-                }
-            }
-
-            canvas.save()
-            canvas.translate(layer.offsetX * width + trackDx, layer.offsetY * height + trackDy)
-
-            when (layer.type) {
-                LayerType.VIDEO -> {
-                    val vFrame = videoFrames[frameIndex] ?: videoFrames.values.firstOrNull()
-                    if (vFrame != null) {
-                        val dst = android.graphics.Rect(0, 0, width, height)
-                        canvas.drawBitmap(vFrame, null, dst, layerPaint)
-                    }
-                }
-                LayerType.RASTER, LayerType.VECTOR -> {
-                    val layerBg = importedImages[layer.id]
-                    if (layerBg != null) {
-                        val dst = android.graphics.Rect(0, 0, width, height)
-                        canvas.drawBitmap(layerBg, null, dst, layerPaint)
-                    }
-                    val frameStrokes = strokes.filter { it.layerId == layer.id && it.frameIndex == frameIndex }
-                    val scaleRef = width / 1000f
-                    for (stroke in frameStrokes) {
-                        drawStrokeOnCanvas(canvas, stroke, width, height, scaleRef, layer.opacity, activeColorMatrix)
-                    }
-                }
-                else -> Unit
-            }
-
-            canvas.restore()
-        }
-
-        // Apply Stackable Real-Time FX
-        applyFxToCanvas(canvas, width, height, frameIndex, fxStack, grading)
+        val bitmap = SceneRenderer.render(width, height, frameIndex, layers, strokes, videoFrames, importedImages, anchors, grading, transparentBackground)
+        applyFxToCanvas(Canvas(bitmap), width, height, frameIndex, fxStack, grading)
         return bitmap
-    }
-
-    private fun drawStrokeOnCanvas(
-        canvas: Canvas,
-        stroke: CanvasStroke,
-        width: Int,
-        height: Int,
-        scaleRef: Float,
-        layerOpacity: Float,
-        gradingMatrix: ColorMatrix?
-    ) {
-        if (stroke.points.isEmpty()) return
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            val alphaInt = (stroke.opacity * layerOpacity * 255).toInt().coerceIn(0, 255)
-            color = stroke.colorArgb.toInt()
-            alpha = alphaInt
-            strokeWidth = (stroke.baseWidth * scaleRef).coerceAtLeast(1.5f)
-            if (stroke.isEraser) {
-                color = android.graphics.Color.WHITE
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-            } else {
-                if (stroke.feathering > 0.05f && !stroke.isVector) {
-                    maskFilter = BlurMaskFilter((stroke.feathering * 14f * scaleRef).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
-                }
-                if (gradingMatrix != null) {
-                    colorFilter = ColorMatrixColorFilter(gradingMatrix)
-                }
-            }
-        }
-
-        val path = Path()
-        val first = stroke.points.first()
-        path.moveTo(first.x * width, first.y * height)
-        if (stroke.points.size == 1) {
-            canvas.drawCircle(first.x * width, first.y * height, paint.strokeWidth / 2f, paint)
-            return
-        }
-        for (i in 1 until stroke.points.size) {
-            val prev = stroke.points[i - 1]
-            val curr = stroke.points[i]
-            val midX = ((prev.x + curr.x) * 0.5f) * width
-            val midY = ((prev.y + curr.y) * 0.5f) * height
-            path.quadTo(prev.x * width, prev.y * height, midX, midY)
-        }
-        val last = stroke.points.last()
-        path.lineTo(last.x * width, last.y * height)
-        canvas.drawPath(path, paint)
     }
 
     private fun applyFxToCanvas(
@@ -448,6 +333,8 @@ object StudioEngine {
         onProgress: (Int, Int, String) -> Unit
     ): Result<Triple<File, String, String>> = withContext(Dispatchers.IO) {
         try {
+            require(format in listOf(ExportFormat.PNG_SEQUENCE, ExportFormat.MP4_H264, ExportFormat.TRANSPARENT_GIF)) { "This format is not implemented. Choose PNG ZIP, MP4 or GIF." }
+            require(fps in 1..60) { "Export supports 1 to 60 fps." }
             val safeName = projectTitle.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifEmpty { "kk_studio_Export" }
             val exportRoot = File(context.filesDir, "exports").apply { mkdirs() }
 
@@ -486,12 +373,19 @@ object StudioEngine {
                             "Rendered Frames: $frameCount (${format.label})\n" +
                             "Directory: ${seqDir.absolutePath}\n"
                     )
-                    val target = firstFile ?: manifest
+                    val target = File(exportRoot, "${safeName}_${System.currentTimeMillis()}.zip")
+                    java.util.zip.ZipOutputStream(FileOutputStream(target)).use { zip ->
+                        seqDir.listFiles().orEmpty().sortedBy { it.name }.forEach { file ->
+                            zip.putNextEntry(java.util.zip.ZipEntry(file.name))
+                            file.inputStream().use { it.copyTo(zip) }; zip.closeEntry()
+                        }
+                    }
+                    seqDir.deleteRecursively()
                     Result.success(
                         Triple(
                             target,
-                            "image/png",
-                            "Exported $frameCount lossless RGBA frames (${resolutionPreset.label} @ ${fps}fps) to ${seqDir.name}"
+                            "application/zip",
+                            "Exported complete ZIP: $frameCount lossless RGBA frames (${resolutionPreset.label} @ ${fps}fps) to ${seqDir.name}"
                         )
                     )
                 }
@@ -527,7 +421,7 @@ object StudioEngine {
                     val h = ((w.toFloat() / resolutionPreset.widthPx.toFloat()) * resolutionPreset.heightPx.toFloat())
                         .toInt().coerceAtLeast(180)
                     FileOutputStream(outFile).use { fos ->
-                        val encoder = SimpleGifEncoder(fos, w, h, (100 / fps.coerceIn(10, 50)).coerceAtLeast(2))
+                        val encoder = SimpleGifEncoder(fos, w, h, (100f / fps).toInt().coerceAtLeast(2))
                         for (f in 0 until frameCount) {
                             onProgress(f + 1, frameCount, "Encoding GIF frame ${f + 1}/$frameCount")
                             val bmp = renderFrameToBitmap(
@@ -566,7 +460,7 @@ object StudioEngine {
                         outFile = outFile,
                         width = encW,
                         height = encH,
-                        fps = fps.coerceIn(12, 60),
+                        fps = fps,
                         frameCount = frameCount,
                         renderFrame = { idx ->
                             onProgress(idx + 1, frameCount, "Encoding H.264 MP4 frame ${idx + 1}/$frameCount")
@@ -613,6 +507,7 @@ object StudioEngine {
             setInteger(MediaFormat.KEY_BIT_RATE, 12_000_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
         }
 
         val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -624,6 +519,7 @@ object StudioEngine {
         var trackIndex = -1
         var muxerStarted = false
         val bufferInfo = MediaCodec.BufferInfo()
+        val encodedFrames = intArrayOf(0)
 
         try {
             val frameDurationUs = 1_000_000L / fps.toLong()
@@ -636,10 +532,10 @@ object StudioEngine {
                     inputSurface.unlockCanvasAndPost(canvas)
                     bmp.recycle()
                 }
-                drainEncoder(encoder, muxer, bufferInfo, endOfStream = false, trackIndexRef = { trackIndex }, setTrackIndex = { trackIndex = it }, muxerStartedRef = { muxerStarted }, setMuxerStarted = { muxerStarted = it }, presentationTimeUs = i * frameDurationUs)
+                drainEncoder(encoder, muxer, bufferInfo, endOfStream = false, trackIndexRef = { trackIndex }, setTrackIndex = { trackIndex = it }, muxerStartedRef = { muxerStarted }, setMuxerStarted = { muxerStarted = it }, frameCounter = encodedFrames, fps = fps)
             }
             encoder.signalEndOfInputStream()
-            drainEncoder(encoder, muxer, bufferInfo, endOfStream = true, trackIndexRef = { trackIndex }, setTrackIndex = { trackIndex = it }, muxerStartedRef = { muxerStarted }, setMuxerStarted = { muxerStarted = it }, presentationTimeUs = frameCount * frameDurationUs)
+            drainEncoder(encoder, muxer, bufferInfo, endOfStream = true, trackIndexRef = { trackIndex }, setTrackIndex = { trackIndex = it }, muxerStartedRef = { muxerStarted }, setMuxerStarted = { muxerStarted = it }, frameCounter = encodedFrames, fps = fps)
         } finally {
             try { encoder.stop() } catch (_: Exception) {}
             try { encoder.release() } catch (_: Exception) {}
@@ -660,9 +556,12 @@ object StudioEngine {
         setTrackIndex: (Int) -> Unit,
         muxerStartedRef: () -> Boolean,
         setMuxerStarted: (Boolean) -> Unit,
-        presentationTimeUs: Long
+        frameCounter: IntArray,
+        fps: Int
     ) {
+        val deadline = System.nanoTime() + 15_000_000_000L
         while (true) {
+            check(System.nanoTime() < deadline) { "Video encoder timed out. Try a smaller resolution." }
             val outputIndex = encoder.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 2_000L)
             if (outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
                 if (!endOfStream) break
@@ -679,7 +578,7 @@ object StudioEngine {
                     if (muxerStartedRef()) {
                         encodedData.position(bufferInfo.offset)
                         encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                        bufferInfo.presentationTimeUs = presentationTimeUs
+                        bufferInfo.presentationTimeUs = frameCounter[0]++ * 1_000_000L / fps
                         muxer.writeSampleData(trackIndexRef(), encodedData, bufferInfo)
                     }
                 }
