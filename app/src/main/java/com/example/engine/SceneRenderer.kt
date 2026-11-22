@@ -8,7 +8,7 @@ import kotlin.math.abs
 object SceneRenderer {
     fun render(width: Int, height: Int, frame: Int, layers: List<StudioLayer>, strokes: List<CanvasStroke>,
                videoFrames: Map<Int, Bitmap>, images: Map<String, Bitmap>, anchors: List<TrackedAnchor>,
-               grading: ColorGradingSettings, transparent: Boolean): Bitmap {
+               grading: ColorGradingSettings, transparent: Boolean, activeDraftLayerId: String? = null, layerRaster: ((StudioLayer) -> Bitmap)? = null): Bitmap {
         require(width > 0 && height > 0 && width.toLong() * height <= 8_294_400L) { "Render exceeds 4K pixel budget." }
         val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val output = Canvas(result)
@@ -23,17 +23,14 @@ object SceneRenderer {
                     return parent == null || visible(parent, visited + l.id)
                 }
                 if (!visible(layer) || layer.type in listOf(LayerType.GROUP, LayerType.AUDIO, LayerType.ADJUSTMENT)) continue
-                val raw = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val hasPixels = layer.id == activeDraftLayerId || (if (layer.type == LayerType.VIDEO) videoFrames[frame] else images[layer.id]) != null ||
+                    (layer.type != LayerType.VIDEO && strokes.any { it.layerId == layer.id && it.frameIndex == frame })
+                if (!hasPixels) {
+                    if (!layer.clippingMask) { mask?.recycle(); mask = null }
+                    continue
+                }
+                val raw = layerRaster?.invoke(layer) ?: rasterLayer(width, height, frame, layer, strokes, videoFrames, images)
                 try {
-                    val c = Canvas(raw)
-                    val bounds = Rect(0, 0, width, height)
-                    val image = if (layer.type == LayerType.VIDEO) videoFrames[frame] else images[layer.id]
-                    image?.let { c.drawBitmap(it, null, bounds, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)) }
-                    if (layer.type != LayerType.VIDEO) for (s in strokes.filter { it.layerId == layer.id && it.frameIndex == frame }) {
-                        if (s.fillSeed != null) {
-                            floodFill(raw, (s.fillSeed.x * (width - 1)).toInt(), (s.fillSeed.y * (height - 1)).toInt(), s.colorArgb.toInt(), s.opacity, s.fillTolerance)
-                        } else drawStroke(c, s, width, height)
-                    }
                     val positioned = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                     try {
                         val anchor = anchors.firstOrNull { it.pinnedLayerId == layer.id }
@@ -58,11 +55,25 @@ object SceneRenderer {
                             mask = positioned.copy(Bitmap.Config.ARGB_8888, false)
                         }
                     } finally { positioned.recycle() }
-                } finally { raw.recycle() }
+                } finally { if (layerRaster == null) raw.recycle() }
             }
         } catch (t: Throwable) { result.recycle(); throw t
         } finally { mask?.recycle() }
         return result
+    }
+
+    /** Unpositioned layer pixels shared by export and the bounded interactive preview cache. */
+    fun rasterLayer(width: Int, height: Int, frame: Int, layer: StudioLayer, strokes: List<CanvasStroke>,
+                    videoFrames: Map<Int, Bitmap>, images: Map<String, Bitmap>): Bitmap {
+        val raw = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(raw)
+        val image = if (layer.type == LayerType.VIDEO) videoFrames[frame] else images[layer.id]
+        image?.let { canvas.drawBitmap(it, null, Rect(0,0,width,height), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)) }
+        if (layer.type != LayerType.VIDEO) for (stroke in strokes.filter { it.layerId == layer.id && it.frameIndex == frame }) {
+            if (stroke.fillSeed != null) floodFill(raw, (stroke.fillSeed.x * (width - 1)).toInt(), (stroke.fillSeed.y * (height - 1)).toInt(), stroke.colorArgb.toInt(), stroke.opacity, stroke.fillTolerance)
+            else drawStroke(canvas, stroke, width, height)
+        }
+        return raw
     }
 
     fun layerOffset(layer: StudioLayer, frame: Int, anchors: List<TrackedAnchor>): Pair<Float, Float> {
