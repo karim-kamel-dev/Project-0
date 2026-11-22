@@ -34,6 +34,7 @@ class StudioRepository(context: Context) {
     }
     private val mutex = Mutex()
     private val revision = MutableStateFlow(0L)
+    private val decodeRemainingPixels = ThreadLocal<Long>()
     private val gson = GsonBuilder().registerTypeHierarchyAdapter(Bitmap::class.java, object : TypeAdapter<Bitmap>() {
         override fun write(out: JsonWriter, value: Bitmap?) {
             if (value == null) { out.nullValue(); return }
@@ -45,17 +46,27 @@ class StudioRepository(context: Context) {
         }
         override fun read(input: JsonReader): Bitmap {
             val encoded = input.nextString()
-            require(encoded.length <= 32_000_000) { "Image is too large." }
+            require(encoded.length <= 48_000_000) { "Image is too large." }
             val bytes = Base64.decode(encoded, Base64.DEFAULT)
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-            require(options.outWidth.toLong() * options.outHeight in 1..8_294_400L) { "Image exceeds the import pixel budget." }
+            val pixels = options.outWidth.toLong() * options.outHeight
+            require(pixels in 1..com.example.engine.SceneLimits.SINGLE_IMAGE_PIXELS) { "Image exceeds the import pixel budget." }
+            val remaining = decodeRemainingPixels.get() ?: com.example.engine.SceneLimits.MEDIA_PIXELS
+            require(pixels <= remaining) { "Embedded media exceeds the 32 megapixel scene budget." }
+            decodeRemainingPixels.set(remaining - pixels)
             return requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) { "Damaged saved image." }
         }
     }).create()
 
     private data class SavedProject(val schemaVersion: Int = 1, val updatedAt: Long, val workspace: WorkspaceUiState)
     private val commentListType = object : TypeToken<List<FrameComment>>() {}.type
+
+    private fun decodeSaved(root: com.google.gson.JsonObject): SavedProject {
+        require(root["schemaVersion"].asInt == 1) { "Unsupported local project version." }
+        decodeRemainingPixels.set(com.example.engine.SceneLimits.MEDIA_PIXELS)
+        return try { gson.fromJson(root, SavedProject::class.java) } finally { decodeRemainingPixels.remove() }
+    }
 
     private fun projectFile(id: String, suffix: String = ".json"): File {
         require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}"))) { "Invalid local project ID." }
@@ -100,6 +111,7 @@ class StudioRepository(context: Context) {
     }.flowOn(Dispatchers.IO)
 
     suspend fun saveWorkspace(workspace: WorkspaceUiState): String = withContext(Dispatchers.IO) {
+        validate(workspace)
         mutex.withLock {
             val id = workspace.projectId ?: UUID.randomUUID().toString()
             val saved = workspace.copy(projectId = id, memberUids = listOf("local"), isGuestMode = false,
@@ -115,7 +127,7 @@ class StudioRepository(context: Context) {
         mutex.withLock {
             val root = JsonParser.parseString(readText(projectFile(id))).asJsonObject
             check(root["schemaVersion"].asInt == 1) { "Unsupported local project version." }
-            val saved = gson.fromJson(root, SavedProject::class.java)
+            val saved = decodeSaved(root)
             check(saved.workspace.layers.isNotEmpty()) { "Saved project has no layers." }
             validate(saved.workspace).copy(projectId = id, isPlaying = false, localSaveBusy = false, hasUnsavedChanges = false)
         }
@@ -158,19 +170,15 @@ class StudioRepository(context: Context) {
     private val recoveryDirectory = File(context.applicationContext.filesDir, "studio-recovery").apply { mkdirs() }
 
     private fun validate(state: WorkspaceUiState): WorkspaceUiState {
-        require(state.resolutionPreset != com.example.model.ResolutionPreset.DCI_8K) { "8K scenes are not supported in this development build." }
-        require(state.layers.size in 1..100 && state.frameCount in 1..600 && state.fps in 1..60) { "Project exceeds supported scene limits." }
-        require(state.strokes.size <= 100000 && state.strokes.sumOf { it.points.size.toLong() } <= 2_000_000) { "Drawing exceeds import limits." }
-        require(state.layers.map { it.id }.distinct().size == state.layers.size) { "Duplicate layer IDs." }
-        require(state.strokes.all { stroke -> stroke.frameIndex in 0 until state.frameCount && stroke.baseWidth.isFinite() && stroke.points.all { it.x.isFinite() && it.y.isFinite() && it.pressure.isFinite() } }) { "Invalid drawing data." }
-        require((state.videoFrames.values + state.importedImages.values).sumOf { it.width.toLong() * it.height } <= 32_000_000L) { "Scene media exceeds 32 megapixels. Use a shorter reference clip." }
+        com.example.engine.SceneLimits.requireLoadable(state)
         val key = (state.documentKey as String?)?.takeIf { it.matches(Regex("[a-zA-Z0-9_-]{1,128}")) } ?: UUID.randomUUID().toString()
         return state.copy(documentKey = key, currentFrame = state.currentFrame.coerceIn(0, state.frameCount - 1), localSaveBusy = false, sceneChanging = false, isPlaying = false)
     }
 
     suspend fun saveRecovery(state: WorkspaceUiState) = withContext(Dispatchers.IO) {
+        validate(state)
         // Do not create a recovery for a completely untouched blank scene.
-        if (state.documentRevision == 0L && state.strokes.isEmpty() && state.importedImages.isEmpty()) return@withContext
+        if (state.documentRevision == 0L && state.strokes.isEmpty() && state.importedImages.isEmpty() && state.videoFrames.isEmpty()) return@withContext
         mutex.withLock {
             require(state.documentKey.matches(Regex("[a-zA-Z0-9_-]{1,128}")))
             writeText(File(recoveryDirectory, state.documentKey + ".json"), gson.toJson(SavedProject(updatedAt = System.currentTimeMillis(), workspace = state.copy(isPlaying = false, sceneChanging = false, localSaveBusy = false, redoStack = emptyList()))))
@@ -193,19 +201,23 @@ class StudioRepository(context: Context) {
 
     suspend fun loadRecovery(id: String): WorkspaceUiState = withContext(Dispatchers.IO) {
         require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}")))
-        mutex.withLock { validate(gson.fromJson(readText(File(recoveryDirectory, "$id.json")), SavedProject::class.java).workspace) }
+        mutex.withLock { validate(decodeSaved(JsonParser.parseString(readText(File(recoveryDirectory, "$id.json"))).asJsonObject).workspace) }
     }
 
     suspend fun writeBackup(context: Context, state: WorkspaceUiState): File = withContext(Dispatchers.IO) {
+        validate(state)
         mutex.withLock {
             val folder = File(context.filesDir, "exports").apply { mkdirs() }
             val file = File(folder, "kk-studio-${System.currentTimeMillis()}.kkstudio")
             try {
+                val projectBytes = gson.toJson(SavedProject(updatedAt = System.currentTimeMillis(), workspace = state.copy(isPlaying = false, sceneChanging = false, redoStack = emptyList(), localSaveBusy = false))).toByteArray(Charsets.UTF_8)
+                val noteBytes = gson.toJson(state.projectId?.let { readNotes(it) } ?: emptyList<FrameComment>()).toByteArray(Charsets.UTF_8)
+                require(projectBytes.size.toLong() + noteBytes.size <= com.example.engine.SceneLimits.BACKUP_BYTES) { "Backup exceeds 64 MB uncompressed limit. Split this scene before making a portable backup." }
                 java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
                     zip.putNextEntry(java.util.zip.ZipEntry("project.json"))
-                    zip.write(gson.toJson(SavedProject(updatedAt = System.currentTimeMillis(), workspace = state.copy(isPlaying = false, sceneChanging = false, redoStack = emptyList(), localSaveBusy = false))).toByteArray(Charsets.UTF_8)); zip.closeEntry()
+                    zip.write(projectBytes); zip.closeEntry()
                     zip.putNextEntry(java.util.zip.ZipEntry("notes.json"))
-                    zip.write(gson.toJson(state.projectId?.let { readNotes(it) } ?: emptyList<FrameComment>()).toByteArray(Charsets.UTF_8)); zip.closeEntry()
+                    zip.write(noteBytes); zip.closeEntry()
                 }
                 file
             } catch (e: Exception) { file.delete(); throw e }
@@ -225,7 +237,7 @@ class StudioRepository(context: Context) {
                     val chunk = ByteArray(8192)
                     while (true) {
                         val n = zip.read(chunk); if (n < 0) break
-                        total += n; require(total <= 64_000_000L) { "Backup exceeds 64 MB uncompressed limit." }; buffer.write(chunk, 0, n)
+                        total += n; require(total <= com.example.engine.SceneLimits.BACKUP_BYTES) { "Backup exceeds 64 MB uncompressed limit." }; buffer.write(chunk, 0, n)
                     }
                     val text = buffer.toString("UTF-8")
                     if (entry.name == "project.json") { require(project == null); project = text }
@@ -236,7 +248,7 @@ class StudioRepository(context: Context) {
         } ?: error("Cannot open backup.")
         val root = JsonParser.parseString(requireNotNull(project) { "Project data missing." }).asJsonObject
         require(root["schemaVersion"].asInt == 1) { "Unsupported backup version." }
-        val saved = gson.fromJson(root, SavedProject::class.java)
+        val saved = decodeSaved(root)
         val key = UUID.randomUUID().toString()
         val imported = validate(saved.workspace).copy(projectId = key, documentKey = key, hasUnsavedChanges = true)
         val importedNotes: List<FrameComment> = notes?.let { gson.fromJson(it, commentListType) } ?: emptyList()
