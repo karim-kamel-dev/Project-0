@@ -35,6 +35,10 @@ import com.example.model.ToolOptions
 import com.example.model.TrackedAnchor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -51,9 +55,13 @@ import java.util.UUID
 
 data class WorkspaceUiState(
     val projectId: String? = null,
+    val documentKey: String = UUID.randomUUID().toString(),
+    val documentRevision: Long = 0,
+    val hasUnsavedChanges: Boolean = false,
+    val sceneChanging: Boolean = false,
     val memberUids: List<String> = emptyList(),
     val projectTitle: String = "Cel Scene 01",
-    val resolutionPreset: ResolutionPreset = ResolutionPreset.UHD_4K,
+    val resolutionPreset: ResolutionPreset = ResolutionPreset.HD_720,
     val fps: Int = 24,
     val frameCount: Int = 16,
     val currentFrame: Int = 0,
@@ -94,7 +102,7 @@ private fun defaultStudioLayers(): List<StudioLayer> = listOf(
     ),
     StudioLayer(
         id = "layer_vector",
-        name = "Clean Vector Ink",
+        name = "Clean Ink",
         type = LayerType.VECTOR,
         colorTagArgb = 0xFF1E40AF
     ),
@@ -179,6 +187,88 @@ class StudioViewModel(
 
     private var playbackJob: Job? = null
     private var sceneGeneration = 0L
+
+    private val undoHistory = java.util.ArrayDeque<WorkspaceUiState>()
+    private val redoHistory = java.util.ArrayDeque<WorkspaceUiState>()
+    private var editCounter = 0L
+    private var lastMoveAt = 0L
+    val recoverableProjects = repository?.observeRecoveries()?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        ?: MutableStateFlow<List<ProjectDocument>>(emptyList())
+
+    init {
+        viewModelScope.launch {
+            _workspace.map { it.documentRevision }.distinctUntilChanged().collectLatest { revision ->
+                if (revision == 0L) return@collectLatest
+                delay(1200)
+                val snapshot = _workspace.value
+                try { repository?.saveRecovery(snapshot) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { _workspace.update { it.copy(statusBanner = "Recovery save failed: ${e.message}. Save a portable backup.") } }
+            }
+        }
+    }
+
+    private fun editDocument(coalesce: Boolean = false, transform: (WorkspaceUiState) -> WorkspaceUiState) {
+        val before = _workspace.value
+        if (before.sceneChanging) return
+        val after = transform(before)
+        if (after == before) return
+        val moving = coalesce
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!(moving && lastMoveAt > 0 && now - lastMoveAt < 350)) {
+            undoHistory.addLast(before)
+            if (undoHistory.size > 32) undoHistory.removeFirst()
+        }
+        lastMoveAt = if (moving) now else 0
+        redoHistory.clear()
+        _workspace.value = after.copy(documentRevision = ++editCounter, hasUnsavedChanges = true, redoStack = emptyList())
+    }
+
+    private fun restoreHistory(saved: WorkspaceUiState, message: String) {
+        val current = _workspace.value
+        _workspace.value = saved.copy(projectId = current.projectId, documentKey = current.documentKey,
+            documentRevision = ++editCounter, isPlaying = false, localSaveBusy = false,
+            hasUnsavedChanges = true, statusBanner = message)
+    }
+
+    private fun resetHistory() { undoHistory.clear(); redoHistory.clear(); lastMoveAt = 0 }
+
+    private fun changeScene(loader: suspend () -> WorkspaceUiState) {
+        if (_workspace.value.localSaveBusy || _workspace.value.sceneChanging) return
+        pausePlayback()
+        val previous = _workspace.value
+        _workspace.update { it.copy(sceneChanging = true) }
+        viewModelScope.launch {
+            try {
+                repository?.saveRecovery(previous)
+                val loaded = loader()
+                sceneGeneration++; resetHistory()
+                _workspace.value = loaded.copy(documentRevision = ++editCounter, sceneChanging = false, isPlaying = false, localSaveBusy = false)
+            } catch (e: CancellationException) { _workspace.update { it.copy(sceneChanging = false) }; throw e }
+              catch (e: Exception) { _workspace.update { it.copy(sceneChanging = false, statusBanner = "Scene unchanged: ${e.message}") } }
+        }
+    }
+
+    fun restoreRecovery(id: String) = changeScene {
+        requireNotNull(repository).loadRecovery(id).copy(hasUnsavedChanges = true,
+            statusBanner = "Recovered local edits. Save a project or portable backup.")
+    }
+
+    fun saveBackup(context: Context) {
+        val snapshot = _workspace.value
+        viewModelScope.launch {
+            try {
+                val file = requireNotNull(repository).writeBackup(context, snapshot)
+                _exportState.value = ExportState.Completed(file.absolutePath, "application/zip", "Portable .kkstudio project, including drawing media and local notes.")
+            } catch (e: CancellationException) { throw e }
+              catch (e: Exception) { _exportState.value = ExportState.Error("Backup failed: ${e.message}") }
+        }
+    }
+
+    fun importBackup(context: Context, uri: Uri) = changeScene {
+        requireNotNull(repository).readBackup(context, uri).copy(hasUnsavedChanges = true,
+            statusBanner = "Imported as a separate project copy.")
+    }
 
     fun selectTool(tool: StudioTool) {
         _workspace.update { it.copy(activeTool = tool) }
@@ -289,31 +379,33 @@ class StudioViewModel(
     fun toggleCheckerboard() = _workspace.update { it.copy(showCheckerboard = !it.showCheckerboard) }
 
     fun setResolutionPreset(preset: ResolutionPreset) {
-        _workspace.update { it.copy(resolutionPreset = preset, statusBanner = "Canvas set to ${preset.label}") }
+        if (preset == ResolutionPreset.DCI_8K) { _workspace.update { it.copy(statusBanner = "8K is not supported in this build.") }; return }
+        editDocument { it.copy(resolutionPreset = preset, statusBanner = "Canvas set to ${preset.label}") }
     }
 
     fun setFps(fps: Int) {
-        val clamped = fps.coerceIn(12, 120)
-        _workspace.update { it.copy(fps = clamped, statusBanner = "Timeline rate: $clamped fps") }
+        val clamped = fps.coerceIn(1, 60)
+        editDocument { it.copy(fps = clamped, statusBanner = "Timeline rate: $clamped fps") }
     }
 
     fun updateProjectTitle(title: String) {
-        _workspace.update { it.copy(projectTitle = title.take(80)) }
+        editDocument { it.copy(projectTitle = title.take(80)) }
     }
 
     fun addStroke(points: List<StrokePoint>) {
         if (points.isEmpty()) return
         val state = _workspace.value
         val layer = state.layers.firstOrNull { it.id == state.selectedLayerId } ?: return
-        if (layer.lockPixels || layer.lockPosition) {
-            _workspace.update { it.copy(statusBanner = "Layer '${layer.name}' is locked.") }
+        if (layer.lockPixels || (layer.lockAlpha && state.activeTool == StudioTool.ERASER)) {
+            editDocument { it.copy(statusBanner = "Layer '${layer.name}' is locked.") }
             return
         }
         if (layer.type == LayerType.AUDIO || layer.type == LayerType.ADJUSTMENT || layer.type == LayerType.GROUP) {
-            _workspace.update { it.copy(statusBanner = "Select a Raster or Vector layer to draw.") }
+            editDocument { it.copy(statusBanner = "Select a Raster or Vector layer to draw.") }
             return
         }
 
+        val offset = com.example.engine.SceneRenderer.layerOffset(layer, state.currentFrame, state.anchors)
         val stroke = CanvasStroke(
             id = "str_${UUID.randomUUID().toString().take(8)}",
             layerId = layer.id,
@@ -325,9 +417,10 @@ class StudioViewModel(
             opacity = state.toolOptions.opacity,
             feathering = state.toolOptions.feathering,
             blendMode = state.toolOptions.blendMode,
-            points = points
+            points = points.map { it.copy(x = it.x - offset.first, y = it.y - offset.second) },
+            alphaLocked = layer.lockAlpha
         )
-        _workspace.update {
+        editDocument {
             it.copy(
                 strokes = it.strokes + stroke,
                 redoStack = emptyList()
@@ -335,37 +428,26 @@ class StudioViewModel(
         }
     }
 
-    fun fillCurrentFrame() {
+    fun fillCurrentFrame(x: Float = .5f, y: Float = .5f) {
         val state = _workspace.value
         val layer = state.layers.firstOrNull { it.id == state.selectedLayerId } ?: return
-        if (layer.lockPixels) {
-            _workspace.update { it.copy(statusBanner = "Layer '${layer.name}' pixels are locked.") }
-            return
+        if (layer.lockPixels || layer.lockAlpha || layer.type !in listOf(LayerType.RASTER, LayerType.VECTOR)) {
+            _workspace.update { it.copy(statusBanner = "Choose an unlocked drawing layer. Unlock alpha before filling.") }; return
         }
-        val fillStroke = CanvasStroke(
-            id = "fill_${UUID.randomUUID().toString().take(8)}",
-            layerId = layer.id,
-            frameIndex = state.currentFrame,
-            isVector = false,
-            isEraser = false,
-            colorArgb = state.toolOptions.activeColorArgb,
-            baseWidth = 650f,
-            opacity = state.toolOptions.opacity * 0.4f,
-            feathering = 0f,
-            blendMode = state.toolOptions.blendMode,
-            points = listOf(StrokePoint(0.15f, 0.5f, 1f), StrokePoint(0.85f, 0.5f, 1f))
-        )
-        _workspace.update {
-            it.copy(
-                strokes = it.strokes + fillStroke,
-                redoStack = emptyList(),
-                statusBanner = "Filled frame ${state.currentFrame + 1} on ${layer.name}"
-            )
-        }
+        // Convert canvas seed to layer-local coordinates, including a manually pinned offset.
+        val pin = state.anchors.firstOrNull { it.pinnedLayerId == layer.id }
+        val p = pin?.framePositions?.get(state.currentFrame); val base = pin?.framePositions?.get(0)
+        val dx = layer.offsetX + if (p != null && base != null) p.first - base.first else 0f
+        val dy = layer.offsetY + if (p != null && base != null) p.second - base.second else 0f
+        val seed = StrokePoint(x - dx, y - dy)
+        if (seed.x !in 0f..1f || seed.y !in 0f..1f) return
+        editDocument { it.copy(strokes = it.strokes + CanvasStroke(UUID.randomUUID().toString(), layer.id, state.currentFrame, false,
+            colorArgb = state.toolOptions.activeColorArgb, baseWidth = 0f, opacity = state.toolOptions.opacity,
+            feathering = 0f, points = emptyList(), fillSeed = seed, fillTolerance = state.toolOptions.tolerance), statusBanner = "Filled connected region. Undo is available.") }
     }
 
     fun offsetActiveLayer(dx: Float, dy: Float) {
-        _workspace.update { state ->
+        editDocument(coalesce = true) { state ->
             val updated = state.layers.map { layer ->
                 if (layer.id == state.selectedLayerId && !layer.lockPosition) {
                     layer.copy(
@@ -379,27 +461,21 @@ class StudioViewModel(
     }
 
     fun undoStroke() {
-        _workspace.update { state ->
-            val last = state.strokes.lastOrNull() ?: return@update state
-            state.copy(
-                strokes = state.strokes.dropLast(1),
-                redoStack = state.redoStack + last
-            )
-        }
+        if (undoHistory.isEmpty()) return
+        pausePlayback()
+        redoHistory.addLast(_workspace.value)
+        restoreHistory(undoHistory.removeLast(), "Undid scene edit.")
     }
 
     fun redoStroke() {
-        _workspace.update { state ->
-            val restored = state.redoStack.lastOrNull() ?: return@update state
-            state.copy(
-                strokes = state.strokes + restored,
-                redoStack = state.redoStack.dropLast(1)
-            )
-        }
+        if (redoHistory.isEmpty()) return
+        pausePlayback()
+        undoHistory.addLast(_workspace.value)
+        restoreHistory(redoHistory.removeLast(), "Redid scene edit.")
     }
 
     fun clearCurrentFrame() {
-        _workspace.update { state ->
+        editDocument { state ->
             val remaining = state.strokes.filterNot {
                 it.frameIndex == state.currentFrame && it.layerId == state.selectedLayerId
             }
@@ -415,8 +491,8 @@ class StudioViewModel(
     }
 
     fun pasteToCurrentFrame() {
-        _workspace.update { state ->
-            if (state.copiedFrameStrokes.isEmpty()) return@update state.copy(statusBanner = "Clipboard is empty.")
+        editDocument { state ->
+            if (state.copiedFrameStrokes.isEmpty()) return@editDocument state.copy(statusBanner = "Clipboard is empty.")
             val pasted = state.copiedFrameStrokes.map {
                 it.copy(
                     id = "pst_${UUID.randomUUID().toString().take(8)}",
@@ -432,7 +508,7 @@ class StudioViewModel(
     }
 
     fun addLayer(type: LayerType) {
-        _workspace.update { state ->
+        editDocument { state ->
             val newId = "layer_${UUID.randomUUID().toString().take(6)}"
             val count = state.layers.count { it.type == type } + 1
             val newLayer = StudioLayer(
@@ -457,13 +533,13 @@ class StudioViewModel(
     }
 
     fun updateLayer(layerId: String, transform: (StudioLayer) -> StudioLayer) {
-        _workspace.update { state ->
+        editDocument { state ->
             state.copy(layers = state.layers.map { if (it.id == layerId) transform(it) else it })
         }
     }
 
     fun moveLayer(layerId: String, delta: Int) {
-        _workspace.update { state ->
+        editDocument { state ->
             val list = state.layers.toMutableList()
             val idx = list.indexOfFirst { it.id == layerId }
             val target = (idx + delta).coerceIn(0, list.lastIndex)
@@ -476,20 +552,22 @@ class StudioViewModel(
     }
 
     fun deleteLayer(layerId: String) {
-        _workspace.update { state ->
-            if (state.layers.size <= 1) return@update state.copy(statusBanner = "At least one layer is required.")
+        editDocument { state ->
+            if (state.layers.size <= 1) return@editDocument state.copy(statusBanner = "At least one layer is required.")
             val filtered = state.layers.filterNot { it.id == layerId }
             val nextSelected = if (state.selectedLayerId == layerId) filtered.first().id else state.selectedLayerId
             state.copy(
                 layers = filtered,
                 selectedLayerId = nextSelected,
-                strokes = state.strokes.filterNot { it.layerId == layerId }
+                strokes = state.strokes.filterNot { it.layerId == layerId },
+                importedImages = state.importedImages - layerId,
+                anchors = state.anchors.filterNot { it.pinnedLayerId == layerId }
             )
         }
     }
 
     fun toggleKeyframe(layerId: String, track: String) {
-        _workspace.update { state ->
+        editDocument { state ->
             val frame = state.currentFrame
             val updated = state.layers.map { layer ->
                 if (layer.id != layerId) layer
@@ -533,52 +611,11 @@ class StudioViewModel(
         }
     }
 
-    fun insertKeyframeFrame() {
-        _workspace.update { state ->
-            val nextCount = (state.frameCount + 1).coerceAtMost(600)
-            state.copy(
-                frameCount = nextCount,
-                currentFrame = state.frameCount,
-                statusBanner = "Inserted frame ${state.frameCount + 1}"
-            )
-        }
-    }
+    fun insertKeyframeFrame() = editDocument { com.example.engine.SceneTimeline.insert(it, it.currentFrame) }
 
-    fun duplicateCurrentFrame() {
-        _workspace.update { state ->
-            val nextCount = (state.frameCount + 1).coerceAtMost(600)
-            val newIdx = state.currentFrame + 1
-            val shifted = state.strokes.map { s ->
-                if (s.frameIndex >= newIdx) s.copy(frameIndex = s.frameIndex + 1) else s
-            }
-            val clones = state.strokes.filter { it.frameIndex == state.currentFrame }.map { s ->
-                s.copy(id = "dup_${UUID.randomUUID().toString().take(8)}", frameIndex = newIdx)
-            }
-            state.copy(
-                frameCount = nextCount,
-                currentFrame = newIdx.coerceAtMost(nextCount - 1),
-                strokes = shifted + clones,
-                statusBanner = "Duplicated frame ${state.currentFrame + 1}"
-            )
-        }
-    }
+    fun duplicateCurrentFrame() = editDocument { com.example.engine.SceneTimeline.insert(it, it.currentFrame + 1, true) }
 
-    fun deleteCurrentFrame() {
-        _workspace.update { state ->
-            if (state.frameCount <= 1) return@update state.copy(statusBanner = "Cannot delete the last remaining frame.")
-            val removed = state.currentFrame
-            val adjusted = state.strokes
-                .filterNot { it.frameIndex == removed }
-                .map { if (it.frameIndex > removed) it.copy(frameIndex = it.frameIndex - 1) else it }
-            val newCount = state.frameCount - 1
-            state.copy(
-                frameCount = newCount,
-                currentFrame = removed.coerceAtMost(newCount - 1),
-                strokes = adjusted,
-                statusBanner = "Deleted frame ${removed + 1}"
-            )
-        }
-    }
+    fun deleteCurrentFrame() = editDocument { com.example.engine.SceneTimeline.delete(it) }
 
     fun startPlayback() {
         if (_workspace.value.isPlaying) return
@@ -586,7 +623,7 @@ class StudioViewModel(
         _workspace.update { it.copy(isPlaying = true) }
         playbackJob = viewModelScope.launch {
             while (_workspace.value.isPlaying) {
-                val fps = _workspace.value.fps.coerceIn(12, 120)
+                val fps = _workspace.value.fps.coerceIn(1, 60)
                 delay((1000L / fps).coerceAtLeast(8L))
                 _workspace.update { state ->
                     val count = state.frameCount.coerceAtLeast(1)
@@ -618,15 +655,15 @@ class StudioViewModel(
     }
 
     fun updateGrading(transform: (ColorGradingSettings) -> ColorGradingSettings) {
-        _workspace.update { it.copy(grading = transform(it.grading)) }
+        editDocument { it.copy(grading = transform(it.grading)) }
     }
 
     fun resetGrading() {
-        _workspace.update { it.copy(grading = ColorGradingSettings(), statusBanner = "Color grading reset.") }
+        editDocument { it.copy(grading = ColorGradingSettings(), statusBanner = "Color grading reset.") }
     }
 
     fun addFx(type: FxType) {
-        _workspace.update { state ->
+        editDocument { state ->
             val item = FxEffectItem(
                 id = "fx_${UUID.randomUUID().toString().take(6)}",
                 type = type
@@ -636,23 +673,23 @@ class StudioViewModel(
     }
 
     fun updateFx(fxId: String, transform: (FxEffectItem) -> FxEffectItem) {
-        _workspace.update { state ->
+        editDocument { state ->
             state.copy(fxStack = state.fxStack.map { if (it.id == fxId) transform(it) else it })
         }
     }
 
     fun removeFx(fxId: String) {
-        _workspace.update { state ->
+        editDocument { state ->
             state.copy(fxStack = state.fxStack.filterNot { it.id == fxId })
         }
     }
 
     fun clearFx() {
-        _workspace.update { it.copy(fxStack = emptyList(), statusBanner = "FX stack cleared.") }
+        editDocument { it.copy(fxStack = emptyList(), statusBanner = "FX stack cleared.") }
     }
 
     fun placeTrackingPin(normX: Float, normY: Float) {
-        _workspace.update { state ->
+        editDocument { state ->
             val currentAnchor = state.anchors.firstOrNull()
             val updatedAnchors = if (currentAnchor == null) {
                 listOf(
@@ -678,10 +715,10 @@ class StudioViewModel(
 
     fun importVideoUri(context: Context, uri: Uri) {
         viewModelScope.launch {
-            _workspace.update { it.copy(statusBanner = "Extracting video frames for rotoscoping...") }
+            editDocument { it.copy(statusBanner = "Extracting video frames for rotoscoping...") }
             val result = StudioEngine.extractVideoFrames(context, uri, _workspace.value.frameCount)
             result.onSuccess { frames ->
-                _workspace.update { state ->
+                editDocument { state ->
                     val hasVideoLayer = state.layers.any { it.type == LayerType.VIDEO }
                     val updatedLayers = if (hasVideoLayer) state.layers else {
                         state.layers + StudioLayer("layer_video", "Rotoscope Video Track", LayerType.VIDEO, colorTagArgb = 0xFFD97706)
@@ -693,7 +730,7 @@ class StudioViewModel(
                     )
                 }
             }.onFailure { err ->
-                _workspace.update { it.copy(statusBanner = "Video import failed: ${err.localizedMessage}") }
+                editDocument { it.copy(statusBanner = "Video import failed: ${err.localizedMessage}") }
             }
         }
     }
@@ -702,7 +739,7 @@ class StudioViewModel(
         viewModelScope.launch {
             val result = StudioEngine.decodeImageUri(context, uri)
             result.onSuccess { bmp ->
-                _workspace.update { state ->
+                editDocument { state ->
                     val targetId = state.selectedLayerId
                     val updatedMap = state.importedImages.toMutableMap().apply { put(targetId, bmp) }
                     state.copy(
@@ -711,7 +748,7 @@ class StudioViewModel(
                     )
                 }
             }.onFailure { err ->
-                _workspace.update { it.copy(statusBanner = "Image import failed: ${err.localizedMessage}") }
+                editDocument { it.copy(statusBanner = "Image import failed: ${err.localizedMessage}") }
             }
         }
     }
@@ -724,21 +761,14 @@ class StudioViewModel(
         _aiState.value = AiTaskState.Error("Online AI is not included in this offline edition. Draw or duplicate frames manually.")
     }
 
-    fun newBlankProject() {
-        sceneGeneration += 1
-        playbackJob?.cancel()
-        val preservedSwatches = _workspace.value.savedColorSwatches
-        _workspace.value = WorkspaceUiState(
-            memberUids = listOf(currentUserId),
-            isGuestMode = isGuestMode,
-            savedColorSwatches = preservedSwatches,
-            statusBanner = "Created fresh studio scene."
-        )
+    fun newBlankProject() = changeScene {
+        WorkspaceUiState(memberUids = listOf(currentUserId), savedColorSwatches = _workspace.value.savedColorSwatches,
+            statusBanner = "New scene. Previous edits kept in Recoveries.")
     }
 
     fun saveProjectLocally() {
         val repo = repository ?: return
-        if (_workspace.value.localSaveBusy) return
+        if (_workspace.value.localSaveBusy || _workspace.value.sceneChanging) return
         val generation = sceneGeneration
         val snapshot = _workspace.value.copy(isPlaying = false, localSaveBusy = false, statusBanner = null)
         _workspace.update { it.copy(localSaveBusy = true) }
@@ -747,7 +777,8 @@ class StudioViewModel(
                 val id = repo.saveWorkspace(snapshot)
                 _workspace.update {
                     if (sceneGeneration == generation) it.copy(projectId = id, localSaveBusy = false,
-                        statusBanner = "Saved locally. Changes made during saving need another save.")
+                        hasUnsavedChanges = it.documentRevision != snapshot.documentRevision,
+                        statusBanner = if (it.documentRevision == snapshot.documentRevision) "Saved locally." else "Snapshot saved. Newer changes still need saving.")
                     else it.copy(localSaveBusy = false, statusBanner = "Previous scene saved locally.")
                 }
             } catch (e: CancellationException) { throw e
@@ -759,22 +790,9 @@ class StudioViewModel(
         }
     }
 
-    fun loadLocalProject(doc: ProjectDocument) {
-        if (_workspace.value.localSaveBusy) return
-        val generation = sceneGeneration
-        viewModelScope.launch {
-            try {
-                val saved = requireNotNull(repository).loadWorkspace(doc.id)
-                if (sceneGeneration != generation) return@launch
-                playbackJob?.cancel()
-                sceneGeneration += 1
-                _workspace.value = saved.copy(isPlaying = false, localSaveBusy = false,
-                    isGuestMode = false, statusBanner = "Opened local project '${doc.title}'.")
-            } catch (e: CancellationException) { throw e
-            } catch (e: Exception) {
-                _workspace.update { it.copy(statusBanner = "Could not open local project: ${e.localizedMessage}") }
-            }
-        }
+    fun loadLocalProject(doc: ProjectDocument) = changeScene {
+        requireNotNull(repository).loadWorkspace(doc.id).copy(hasUnsavedChanges = false,
+            statusBanner = "Opened local project '${doc.title}'.")
     }
 
     fun inviteCollaborator(collaboratorUid: String) {
@@ -796,7 +814,7 @@ class StudioViewModel(
     }
 
     fun deleteLocalProject(projectId: String) {
-        if (_workspace.value.localSaveBusy) return
+        if (_workspace.value.localSaveBusy || _workspace.value.sceneChanging) return
         viewModelScope.launch {
             requireNotNull(repository).deleteProject(projectId)
                 .onSuccess {
