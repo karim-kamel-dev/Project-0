@@ -158,7 +158,7 @@ fun TimelineDock(
                             .width(126.dp)
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
-                        Text("TRACKS / KEYS", style = MaterialTheme.typography.labelSmall, color = StudioInkMuted)
+                        Text("LAYERS / MARKERS", style = MaterialTheme.typography.labelSmall, color = StudioInkMuted)
                     }
                     Row(
                         modifier = Modifier
