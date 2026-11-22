@@ -335,6 +335,7 @@ fun ToolContextBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .testTag("brush_options_scroll")
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -470,25 +471,9 @@ fun ToolContextBar(
                 )
             }
 
-            // Tilt & Snapping toggles
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Tilt", style = MaterialTheme.typography.labelSmall, color = StudioInkMuted)
-                Spacer(modifier = Modifier.width(4.dp))
-                Switch(
-                    checked = opts.tiltSensitivity,
-                    onCheckedChange = { c -> onUpdateOptions { it.copy(tiltSensitivity = c) } },
-                    colors = SwitchDefaults.colors(checkedThumbColor = StudioCanvasWhite, checkedTrackColor = StudioCobalt)
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Snap", style = MaterialTheme.typography.labelSmall, color = StudioInkMuted)
-                Spacer(modifier = Modifier.width(4.dp))
-                Switch(
-                    checked = opts.snapping,
-                    onCheckedChange = { c -> onUpdateOptions { it.copy(snapping = c) } },
-                    colors = SwitchDefaults.colors(checkedThumbColor = StudioCanvasWhite, checkedTrackColor = StudioCobalt)
-                )
-            }
+            Text("Smoothing", style = MaterialTheme.typography.labelSmall)
+            Slider(value = opts.smoothing, onValueChange = { v -> onUpdateOptions { it.copy(smoothing = v) } }, valueRange = 0f..1f, modifier = Modifier.width(96.dp))
+
         }
         HorizontalDivider(color = StudioHairlineBorder)
     }
