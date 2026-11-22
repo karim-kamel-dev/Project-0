@@ -1,6 +1,12 @@
 package com.example.ui.studio
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -97,6 +103,20 @@ fun ExportStudioDialog(
     var showAdvancedFormats by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
+    val scope = rememberCoroutineScope()
+    var saveMessage by remember { mutableStateOf<String?>(null) }
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val result = exportState as? ExportState.Completed
+        if (uri != null && result != null) scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    requireNotNull(context.contentResolver.openOutputStream(uri)).use { output -> File(result.filePath).inputStream().use { it.copyTo(output) } }
+                }
+                saveMessage = "Saved to your chosen location."
+            } catch (e: Exception) { saveMessage = "Save failed: ${e.message}" }
+        }
+    }
+
     val primaryFormats = remember {
         listOf(
             ExportFormat.PNG_SEQUENCE,
@@ -104,13 +124,7 @@ fun ExportStudioDialog(
             ExportFormat.TRANSPARENT_GIF
         )
     }
-    val advancedFormats = remember {
-        listOf(
-            ExportFormat.TIFF_EXR_SEQUENCE,
-            ExportFormat.PRORES_4444,
-            ExportFormat.DESKTOP_PROJECT
-        )
-    }
+    val advancedFormats = emptyList<ExportFormat>()
     val durationSec = remember(state.frameCount, state.fps) {
         val sec = state.frameCount.toFloat() / state.fps.coerceAtLeast(1).toFloat()
         String.format("%.2fs", sec)
@@ -193,7 +207,7 @@ fun ExportStudioDialog(
                             style = MaterialTheme.typography.titleSmall,
                             color = StudioInkBlack
                         )
-                        ResolutionPreset.entries.chunked(2).forEach { rowPresets ->
+                        ResolutionPreset.entries.filter { it != ResolutionPreset.DCI_8K }.chunked(2).forEach { rowPresets ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -260,7 +274,7 @@ fun ExportStudioDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            listOf(12, 24, 30, 60, 120).forEach { rate ->
+                            listOf(12, 24, 30, 60).forEach { rate ->
                                 val selected = state.fps == rate
                                 Surface(
                                     color = if (selected) StudioCobalt else StudioPanelLight,
@@ -405,7 +419,7 @@ fun ExportStudioDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showAdvancedFormats = !showAdvancedFormats }
+                                .clickable { saveMessage = "Only implemented formats are shown. ProRes, EXR and desktop project export are not available." }
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -423,7 +437,7 @@ fun ExportStudioDialog(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-                        AnimatedVisibility(visible = showAdvancedFormats) {
+                        AnimatedVisibility(visible = false) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 advancedFormats.forEach { fmt ->
                                     val sel = selectedFormat == fmt
@@ -536,6 +550,8 @@ fun ExportStudioDialog(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = StudioInkBlack
                                     )
+                                    OutlinedButton(onClick = { saver.launch(File(exportState.filePath).name) }) { Text("Save As…") }
+                                    saveMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                                     OutlinedButton(
                                         onClick = {
                                             val file = File(exportState.filePath)
