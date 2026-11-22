@@ -664,7 +664,7 @@ private fun FxStackTabContent(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            FxType.entries.forEach { fx ->
+            FxType.entries.filter { it != FxType.OPTICAL_FLOW_BLUR }.forEach { fx ->
                 OutlinedButton(
                     onClick = { onAddFx(fx) },
                     shape = MaterialTheme.shapes.extraSmall,
