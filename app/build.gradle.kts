@@ -2,7 +2,6 @@
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
-  alias(libs.plugins.google.devtools.ksp)
 }
 
 android {
@@ -48,8 +47,8 @@ android {
     }
     debug {
       // Install the review build beside the existing app, never over its data.
-      applicationIdSuffix = ".offlinepreview"
-      versionNameSuffix = "-offline-preview"
+      applicationIdSuffix = ".animationdev"
+      versionNameSuffix = "-animation-dev"
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
