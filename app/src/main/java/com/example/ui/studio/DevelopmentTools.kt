@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.viewmodel.StudioViewModel
@@ -23,7 +24,7 @@ fun DevelopmentTools(viewModel: StudioViewModel, onShowExport: () -> Unit) {
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importBackup(context, uri)
     }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.fillMaxWidth().testTag("development_actions_scroll").horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("DEV • " + if (state.hasUnsavedChanges) "Unsaved edits" else "Saved / new scene", style = MaterialTheme.typography.labelSmall, maxLines = 1)
         TextButton(onClick = { viewModel.saveProjectLocally() }) { Text("Save") }
         TextButton(onClick = { showRecovery = true }) { Text("Recoveries (${recoveries.size})") }
